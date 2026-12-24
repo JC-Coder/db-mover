@@ -46,6 +46,24 @@ test("server: limits how often one client can start jobs and open connections", 
     assert.equal((await send("/api/migrate/verify", 80, "8.8.8.8")).length, 20);
   }));
 
+test("server: limits visitors behind Cloudflare by their own address", () =>
+  withServer(async ({ post }) => {
+    const countRefused = async (count: number, proxy: string, visitor: (i: number) => string) => {
+      const responses = await Promise.all(
+        Array.from({ length: count }, (_, i) =>
+          post("/api/download", {}, { "X-Real-IP": proxy, "CF-Connecting-IP": visitor(i) }),
+        ),
+      );
+      return responses.filter((response) => response.status === 429).length;
+    };
+    assert.equal(await countRefused(31, "104.22.30.143", () => "8.8.8.8"), 1);
+    assert.equal(await countRefused(1, "2606:4700::1", () => "8.8.8.8"), 1);
+    assert.equal(await countRefused(1, "104.22.30.143", () => "8.8.4.4"), 0);
+
+    // Someone who skips Cloudflare can put anything in CF-Connecting-IP.
+    assert.equal(await countRefused(31, "9.9.9.9", (i) => `1.1.1.${i}`), 1);
+  }));
+
 interface IStatus {
   status: string;
   logs: string[];
