@@ -31,6 +31,22 @@ jobs:
         ports: ["5443:5432"]
         options: >-
           --health-cmd "pg_isready -U dbmover" --health-interval 3s --health-timeout 5s --health-retries 20
+      mysql-source:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: dbmover
+          MYSQL_DATABASE: source_db
+        ports: ["3316:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pdbmover" --health-interval 5s --health-timeout 5s --health-retries 30
+      mysql-target:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: dbmover
+          MYSQL_DATABASE: target_db
+        ports: ["3317:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pdbmover" --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
