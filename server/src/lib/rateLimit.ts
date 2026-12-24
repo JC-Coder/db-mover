@@ -1,11 +1,12 @@
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { Context, MiddlewareHandler } from "hono";
+import { isCloudflareAddress } from "./cloudflare";
 
 type RateBucket = { count: number; resetAt: number };
 
 // x-forwarded-for is client-appendable, so trust x-real-ip (set solely by the reverse proxy) first;
 // when only XFF is present, trust its last hop (the proxy's own append) rather than the spoofable first one.
-const getClientKey = (c: Context): string => {
+const getPeerAddress = (c: Context): string => {
   const realIp = c.req.header("x-real-ip");
   if (realIp) return realIp.trim();
 
@@ -16,6 +17,13 @@ const getClientKey = (c: Context): string => {
   }
 
   return getConnInfo(c).remote.address ?? "unknown";
+};
+
+// Anyone can send cf-connecting-ip, so it only counts on requests that came through Cloudflare.
+const getClientKey = (c: Context): string => {
+  const peer = getPeerAddress(c);
+  const visitor = c.req.header("cf-connecting-ip");
+  return visitor && isCloudflareAddress(peer) ? visitor.trim() : peer;
 };
 
 /** Counts requests per client. Returns true once a client is over the limit for the window. */
