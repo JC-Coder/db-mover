@@ -1,11 +1,18 @@
 import { execute as executePostgres, withDatabasePair } from "./postgresHarness";
 import { dropConnections, withMysqlDatabasePair } from "./mysqlHarness";
+import { killCursors, readRaw, withMongoDatabasePair } from "./mongoHarness";
+import { everyType } from "./mongoValues";
 import { collectExport } from "./collectExport";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { randomBytes } from "crypto";
+import { BSON, Document } from "mongodb";
 import { Writable } from "stream";
+import { setTimeout } from "timers/promises";
+import { mongoAdapter } from "../src/databases/mongo";
 import { mysqlAdapter } from "../src/databases/mysql";
 import { postgresAdapter } from "../src/databases/postgres";
+import { runDownload as exportMongo } from "../src/databases/mongo/download";
 import { runDownload as exportMysql } from "../src/databases/mysql/download";
 import { runDownload as exportPostgres } from "../src/databases/postgres/download";
 
@@ -84,3 +91,22 @@ test("postgres export fails when the database drops the connection", () =>
       await assert.rejects(postgresAdapter.runDownload("export", sourceUri, sink));
     },
   ));
+
+test("mongodb export can be read back without changing any value", () =>
+  withMongoDatabasePair(async ({ source, target, sourceUri }) => {
+    await source.collection("t").insertOne(everyType());
+    const files = await collectExport((archive) => exportMongo(sourceUri, archive));
+    const documents = files[`${source.databaseName}/t.json`] as Document[];
+    await target.collection("t").insertMany(BSON.EJSON.deserialize(documents, { relaxed: false }) as Document[]);
+    assert.deepEqual(await readRaw(target, "t"), await readRaw(source, "t"));
+  }));
+
+test("mongodb export fails when the database drops its cursor", () =>
+  withMongoDatabasePair(async ({ source, sourceUri }) => {
+    await source.collection("t").insertMany(Array.from({ length: 1500 }, () => ({ v: randomBytes(30000) })));
+    const sink = interruptedSink(async () => {
+      // The archive writes a file's header before it starts reading the collection.
+      while ((await killCursors(source)) === 0) await setTimeout(20);
+    });
+    await assert.rejects(mongoAdapter.runDownload("export", sourceUri, sink));
+  }));

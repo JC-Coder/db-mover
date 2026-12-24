@@ -5,18 +5,7 @@ import {
   IBrowserPreview,
   IBrowserPreviewRequest,
 } from "../types";
-
-const SYSTEM_DATABASES = new Set(["admin", "local", "config"]);
-
-const getDatabaseFromUri = (uri: string): string => {
-  try {
-    const url = new URL(uri);
-    return url.pathname.replace(/^\//, "").split("?")[0];
-  } catch {
-    const parts = uri.split("/");
-    return parts.length > 3 ? parts[3].split("?")[0] : "";
-  }
-};
+import { getDatabaseName, getDatabaseNames } from "./connection";
 
 const toJsonRecord = (doc: Document): Record<string, unknown> => {
   return JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
@@ -30,13 +19,7 @@ export const listBrowserObjects = async (
   try {
     await client.connect();
 
-    const uriDatabase = getDatabaseFromUri(connection.sourceUri);
-    const databases = uriDatabase
-      ? [uriDatabase]
-      : (await client.db("admin").admin().listDatabases()).databases
-          .map((database) => database.name)
-          .filter((database) => !SYSTEM_DATABASES.has(database));
-
+    const databases = await getDatabaseNames(client, connection.sourceUri);
     const objects: IBrowserObject[] = [];
     for (const database of databases) {
       const collections = await client.db(database).listCollections().toArray();
@@ -67,7 +50,7 @@ export const previewBrowserObject = async (
   try {
     await client.connect();
 
-    const database = request.database || getDatabaseFromUri(connection.sourceUri);
+    const database = request.database || getDatabaseName(connection.sourceUri);
     if (!database) {
       throw new Error("Database name is required");
     }
