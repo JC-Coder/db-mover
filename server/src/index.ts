@@ -39,7 +39,7 @@ import {
   listBrowserObjects,
   previewBrowserObject,
 } from "./services/browser";
-import { findReplacedTables } from "./services/replacedTables";
+import { findReplacedObjects } from "./services/replacedObjects";
 import {
   getTestimonials,
   addTestimonial,
@@ -72,7 +72,7 @@ const CONNECTION_WINDOW_MS = 60 * 1000;
 const JOB_ROUTES = ["/api/migrate/start", "/api/download"];
 const CONNECTION_ROUTES = [
   "/api/migrate/verify",
-  "/api/migrate/replaced-tables",
+  "/api/migrate/replaced-objects",
   "/api/browser/schema",
   "/api/browser/preview",
 ];
@@ -712,15 +712,15 @@ app.post("/api/browser/preview", async (c) => {
   }
 });
 
-app.post("/api/migrate/replaced-tables", async (c) => {
+app.post("/api/migrate/replaced-objects", async (c) => {
   try {
-    return c.json({ tables: await findReplacedTables(await c.req.json()) });
+    return c.json(await findReplacedObjects(await c.req.json()));
   } catch (error) {
     if (error instanceof BrowserServiceError) {
       return c.json({ error: error.message }, error.status);
     }
-    console.error("Replaced tables check failed:", classifyTelemetryError(error));
-    return c.json({ error: "Could not check the target for existing tables" }, 500);
+    console.error("Replaced objects check failed:", classifyTelemetryError(error));
+    return c.json({ error: "Could not check the target for existing data" }, 500);
   }
 });
 

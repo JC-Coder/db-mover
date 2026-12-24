@@ -1,21 +1,23 @@
-import { Client, QueryResult } from "pg";
+import { Client } from "pg";
 import { quoteIdentifier } from "./connection";
+import { displayName, IRelationName, qualify } from "./names";
+import { ITable } from "./tables";
 
 export interface IPolicy {
   name: string;
-  table: string;
+  table: IRelationName;
   sql: string;
 }
 
 export interface IRowSecurity {
+  // Oids of the source tables.
   enabled: Set<string>;
   forced: Set<string>;
   policies: IPolicy[];
 }
 
-interface IPolicyRow {
-  name: string;
-  table: string;
+interface IPolicyRow extends IRelationName {
+  policy: string;
   permissive: string;
   command: string;
   roles: string[];
@@ -25,52 +27,42 @@ interface IPolicyRow {
 
 const PUBLIC_ROLE = "public";
 
-const readPolicies = async (client: Client, tables: string[]): Promise<IPolicy[]> => {
-  let policies: QueryResult<IPolicyRow>;
-  // Expressions leave out the schema of anything on the search_path. The target session only has
-  // public on its own, so a function like auth.uid() must keep its schema here.
-  await client.query("BEGIN");
-  try {
-    await client.query("SET LOCAL search_path TO public");
-    policies = await client.query<IPolicyRow>(
-      `SELECT policyname::text AS name, tablename::text AS table, permissive, cmd AS command,
-         roles::text[] AS roles, qual AS using, with_check AS check
-       FROM pg_policies
-       WHERE schemaname = 'public' AND tablename::text = ANY($1::text[])
-       ORDER BY tablename, policyname`,
-      [tables]
-    );
-  } finally {
-    await client.query("ROLLBACK");
-  }
-
-  return policies.rows.map((row) => {
-    const roles = row.roles.map((role) => (role === PUBLIC_ROLE ? "PUBLIC" : quoteIdentifier(role)));
-    return {
-      name: row.name,
-      table: row.table,
-      sql: [
-        `CREATE POLICY ${quoteIdentifier(row.name)} ON public.${quoteIdentifier(row.table)}`,
-        `AS ${row.permissive} FOR ${row.command} TO ${roles.join(", ")}`,
-        row.using === null ? "" : `USING (${row.using})`,
-        row.check === null ? "" : `WITH CHECK (${row.check})`,
-      ].join(" "),
-    };
-  });
+const toPolicy = (row: IPolicyRow): IPolicy => {
+  const roles = row.roles.map((role) => (role === PUBLIC_ROLE ? "PUBLIC" : quoteIdentifier(role)));
+  return {
+    name: `${row.policy} on ${displayName(row)}`,
+    table: { schema: row.schema, name: row.name },
+    sql: [
+      `CREATE POLICY ${quoteIdentifier(row.policy)} ON ${qualify(row)}`,
+      `AS ${row.permissive} FOR ${row.command} TO ${roles.join(", ")}`,
+      row.using === null ? "" : `USING (${row.using})`,
+      row.check === null ? "" : `WITH CHECK (${row.check})`,
+    ].join(" "),
+  };
 };
 
 /** Reads who may see which rows, so that a copied table is not more open than its source. */
-export const readRowSecurity = async (client: Client, tables: string[]): Promise<IRowSecurity> => {
-  const flags = await client.query<{ name: string; enabled: boolean; forced: boolean }>(
-    `SELECT relname::text AS name, relrowsecurity AS enabled, relforcerowsecurity AS forced
-     FROM pg_class
-     WHERE relnamespace = 'public'::regnamespace AND relname::text = ANY($1::text[])`,
-    [tables]
+export const readRowSecurity = async (client: Client, tables: ITable[]): Promise<IRowSecurity> => {
+  const oids = tables.map((table) => table.oid);
+  const flags = await client.query<{ oid: string; enabled: boolean; forced: boolean }>(
+    `SELECT oid::text, relrowsecurity AS enabled, relforcerowsecurity AS forced
+     FROM pg_class WHERE oid = ANY($1::oid[])`,
+    [oids]
+  );
+  const policies = await client.query<IPolicyRow>(
+    `SELECT p.policyname::text AS policy, p.schemaname::text AS schema, p.tablename::text AS name,
+       p.permissive, p.cmd AS command, p.roles::text[] AS roles, p.qual AS using, p.with_check AS check
+     FROM pg_policies p
+     JOIN pg_namespace n ON n.nspname = p.schemaname
+     JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename
+     WHERE c.oid = ANY($1::oid[])
+     ORDER BY p.schemaname, p.tablename, p.policyname`,
+    [oids]
   );
 
   return {
-    enabled: new Set(flags.rows.filter((row) => row.enabled).map((row) => row.name)),
-    forced: new Set(flags.rows.filter((row) => row.forced).map((row) => row.name)),
-    policies: await readPolicies(client, tables),
+    enabled: new Set(flags.rows.filter((row) => row.enabled).map((row) => row.oid)),
+    forced: new Set(flags.rows.filter((row) => row.forced).map((row) => row.oid)),
+    policies: policies.rows.map(toPolicy),
   };
 };

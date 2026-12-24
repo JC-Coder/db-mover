@@ -16,6 +16,17 @@ export interface IBrowserObject {
   type: BrowserObjectType;
   schema?: string;
   count?: number;
+  // False for objects a copy leaves alone, such as the ones a provider manages.
+  transferable?: boolean;
+}
+
+/** What a copy would delete from the target. */
+export interface IReplacedObjects {
+  tables: string[];
+  // Views and routines, each with its kind, like "view recent_orders".
+  definitions: string[];
+  // Things that go because they use something above, and that the copy does not bring back.
+  lost: string[];
 }
 
 export interface IBrowserPreviewRequest {

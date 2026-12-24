@@ -57,3 +57,20 @@ export const abandonConnection = (connection: mysql.Connection): void => {
   connection.destroy();
   (connection as unknown as IStreamingConnection).connection.stream.destroy();
 };
+
+export const isFatalError = (error: unknown): boolean =>
+  Boolean((error as { fatal?: boolean }).fatal);
+
+/** Makes every read on this connection see the database as it was when this ran. */
+export const startSnapshot = async (connection: mysql.Connection): Promise<void> => {
+  await connection.query("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+  await connection.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+  await connection.query("SAVEPOINT read_table");
+};
+
+/**
+ * Lets the source alter the tables read so far. Without this, an ALTER TABLE there waits until the
+ * whole copy ends, and every query on that table waits behind it. mysqldump does the same.
+ */
+export const releaseTables = (connection: mysql.Connection) =>
+  connection.query("ROLLBACK TO SAVEPOINT read_table");

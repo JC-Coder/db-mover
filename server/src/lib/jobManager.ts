@@ -19,6 +19,8 @@ export interface Job {
   logs: string[];
   stats: IJobStats;
   progress: number;
+  /** What a completed copy did not carry over. */
+  leftOut?: string[];
   error?: string;
   startedAt: string;
   finishedAt?: string;

@@ -44,7 +44,7 @@ They are shaped around the cases that are easy to break, not just to have data p
 Migrating a subset therefore exercises constraint handling: a foreign key pointing at an
 excluded table has to be dropped, not carried over. On MySQL a carried-over one produces a
 table that looks fine and then rejects every write with errno 1452. Postgres additionally
-gets an `audit` schema, which the Data Browser lists but transfers do not support.
+gets an `audit` schema, so a copy has to handle tables outside `public`.
 
 **MongoDB** — `app_prod` and `analytics` both contain a `users` collection. Collection
 names are only unique within a database, so selecting one must not pull in the other.
