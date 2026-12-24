@@ -1,4 +1,5 @@
 import { Client } from 'pg';
+import { createPostgresClient } from './connection';
 import { Readable } from 'stream';
 import archiver from 'archiver';
 
@@ -22,7 +23,7 @@ export const runDownload = async (
   let client: Client | null = null;
 
   try {
-    client = new Client({ connectionString: sourceUri });
+    client = createPostgresClient(sourceUri);
     await client.connect();
 
     // Get list of tables
