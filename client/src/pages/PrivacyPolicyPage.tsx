@@ -237,7 +237,7 @@ export function PrivacyPolicyPage() {
           </section>
 
           {/* Section 4: Anonymous Telemetry */}
-          <section className="space-y-4">
+          <section id="telemetry" className="scroll-mt-24 space-y-4">
             <h2 className="text-xl font-bold tracking-tight text-[var(--landing-text)] flex items-center gap-2.5">
               <BarChart3 className="h-5 w-5 text-indigo-400" />
               4. Anonymous Telemetry & Public Stats
