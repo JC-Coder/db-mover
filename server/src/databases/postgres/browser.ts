@@ -1,4 +1,4 @@
-import { Client } from "pg";
+import { createPostgresClient } from "./connection";
 import {
   IBrowserConnection,
   IBrowserObject,
@@ -13,8 +13,7 @@ const quoteIdentifier = (name: string): string => {
 export const listBrowserObjects = async (
   connection: IBrowserConnection,
 ): Promise<IBrowserObject[]> => {
-  const client = new Client({
-    connectionString: connection.sourceUri,
+  const client = createPostgresClient(connection.sourceUri, {
     connectionTimeoutMillis: 5000,
   });
 
@@ -47,8 +46,7 @@ export const previewBrowserObject = async (
   connection: IBrowserConnection,
   request: IBrowserPreviewRequest,
 ): Promise<IBrowserPreview> => {
-  const client = new Client({
-    connectionString: connection.sourceUri,
+  const client = createPostgresClient(connection.sourceUri, {
     connectionTimeoutMillis: 5000,
   });
   const startedAt = Date.now();

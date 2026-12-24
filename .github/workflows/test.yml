@@ -1,0 +1,42 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres-source:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: dbmover
+          POSTGRES_PASSWORD: dbmover
+          POSTGRES_DB: source_db
+        ports: ["5442:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dbmover" --health-interval 3s --health-timeout 5s --health-retries 20
+      postgres-target:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: dbmover
+          POSTGRES_PASSWORD: dbmover
+          POSTGRES_DB: target_db
+        ports: ["5443:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dbmover" --health-interval 3s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test

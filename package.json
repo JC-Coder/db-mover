@@ -18,6 +18,7 @@
     "start": "concurrently \"npm run start --workspace=server\" \"npm run dev --workspace=client\"",
     "dev": "concurrently \"npm run dev --workspace=server\" \"npm run dev --workspace=client\"",
     "build": "npm run build --workspace=client && npm run build --workspace=server",
+    "test": "npm run test --workspace=server",
     "install:all": "npm install && npm install --workspace=server && npm install --workspace=client",
     "db:up": "docker compose -f docker-compose.test.yml up -d --wait",
     "db:down": "docker compose -f docker-compose.test.yml --profile firebase down -v",
