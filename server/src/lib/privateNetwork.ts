@@ -29,7 +29,7 @@ const PRIVATE_RANGES: Array<[string, number]> = [
   ["ff00::", 8],
 ];
 
-const familyOf = (address: string): net.IPVersion => (net.isIPv6(address) ? "ipv6" : "ipv4");
+export const familyOf = (address: string): net.IPVersion => (net.isIPv6(address) ? "ipv6" : "ipv4");
 
 const privateRanges = new net.BlockList();
 for (const [address, prefix] of PRIVATE_RANGES) {
