@@ -1,14 +1,26 @@
 import mysql from "mysql2/promise";
+import { EventEmitter } from "events";
+import { Socket } from "net";
+import { Readable } from "stream";
+import { readRows } from "../../lib/rowStream";
 
-export const connectToMysql = async (uri: string) => {
-  const connection = await mysql.createConnection(uri);
+export const connectToMysql = async (
+  uri: string,
+  options: mysql.ConnectionOptions = {},
+): Promise<mysql.Connection> => {
+  const connection = await mysql.createConnection({ uri, ...options });
+  // A connection dropped while idle emits "error", which ends the process when nothing listens.
+  // The next query on it still rejects, so the caller handles the failure.
+  connection.on("error", (error: Error) =>
+    console.error("MySQL connection lost:", error.message),
+  );
   return connection;
 };
 
 export const verifyConnection = async (uri: string) => {
   let connection: mysql.Connection | null = null;
   try {
-    connection = await mysql.createConnection(uri);
+    connection = await connectToMysql(uri);
     await connection.query("SELECT 1");
     return true;
   } catch (error) {
@@ -17,4 +29,31 @@ export const verifyConnection = async (uri: string) => {
   } finally {
     if (connection) await connection.end();
   }
+};
+
+interface IStreamingConnection {
+  connection: EventEmitter & {
+    stream: Socket;
+    query: (options: mysql.QueryOptions) => { stream: () => Readable };
+  };
+}
+
+/** Yields the rows of a query as the server sends them, without buffering the whole result. */
+export async function* streamRows<TRow>(
+  connection: mysql.Connection,
+  options: mysql.QueryOptions,
+): AsyncGenerator<TRow> {
+  // Rejects up front on a closed connection, where a streamed query would never report it.
+  await connection.ping();
+  const { connection: core } = connection as unknown as IStreamingConnection;
+  yield* readRows<TRow>(() => core.query(options).stream(), core);
+}
+
+/**
+ * Closes a connection whose rows were not read to the end. destroy() alone only half-closes the
+ * socket, so the server would keep the query and its table locks until its write timeout.
+ */
+export const abandonConnection = (connection: mysql.Connection): void => {
+  connection.destroy();
+  (connection as unknown as IStreamingConnection).connection.stream.destroy();
 };

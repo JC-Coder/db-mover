@@ -1,5 +1,7 @@
 import mysql from "mysql2/promise";
 import archiver from "archiver";
+import { appendJsonRows, finalizeArchive } from "../../lib/archive";
+import { abandonConnection, connectToMysql, streamRows } from "./connection";
 
 const getDbName = (uri: string): string => {
   try {
@@ -11,13 +13,14 @@ const getDbName = (uri: string): string => {
   }
 };
 
-import { Readable } from "stream";
-
-interface IMysqlStreamableConnection {
-  connection: {
-    query: (sql: string) => { stream: (options?: object) => Readable };
-  };
-}
+/** Keeps dates as text: a JS Date drops microseconds and cannot hold zero dates. */
+const exportTypeCast: mysql.TypeCast = (field, next) => {
+  if (!["TIMESTAMP", "DATETIME", "DATE", "NEWDATE"].includes(field.type)) return next();
+  const value = field.string();
+  if (value === null) return null;
+  const iso = value.replace(" ", "T");
+  return field.type === "TIMESTAMP" ? `${iso}+00:00` : iso;
+};
 
 export const runDownload = async (
   sourceUri: string,
@@ -27,7 +30,12 @@ export const runDownload = async (
   let connection: mysql.Connection | null = null;
 
   try {
-    connection = await mysql.createConnection(sourceUri);
+    connection = await connectToMysql(sourceUri, {
+      // Integers beyond 2^53 become strings instead of being rounded.
+      supportBigNumbers: true,
+      typeCast: exportTypeCast,
+    });
+    await connection.query("SET SESSION time_zone = '+00:00', net_write_timeout = 3600");
 
     const sourceDbName = getDbName(sourceUri);
     if (sourceDbName) {
@@ -59,43 +67,19 @@ export const runDownload = async (
     }
 
     for (const tableName of tablesList) {
-      const streamable = connection as unknown as IMysqlStreamableConnection;
-      const queryStream = streamable.connection
-        .query(`SELECT * FROM ${mysql.escapeId(tableName)}`)
-        .stream();
-
-      const tableStream = Readable.from(
-        (async function* () {
-          yield "[\n";
-          let isFirst = true;
-          for await (const row of queryStream) {
-            if (!isFirst) yield ",\n";
-            yield JSON.stringify(row);
-            isFirst = false;
-          }
-          yield "\n]";
-        })(),
-      );
-
-      archive.append(tableStream, {
-        name: `${tableName}.json`,
+      const rows = streamRows(connection, {
+        sql: `SELECT * FROM ${mysql.escapeId(tableName, true)}`,
       });
+
+      appendJsonRows(archive, `${tableName}.json`, rows);
     }
 
-    await archive.finalize();
+    await finalizeArchive(archive);
+    await connection.end();
   } catch (e) {
     console.error("Download error:", e);
-    // Don't destroy archive here - let the adapter handle it
-    // Just ensure connection is closed
+    // The adapter destroys the archive. A clean end() would wait for rows nobody reads.
+    if (connection) abandonConnection(connection);
     throw e;
-  } finally {
-    if (connection) {
-      try {
-        await connection.end();
-      } catch (closeError) {
-        // Ignore close errors
-        console.warn("Error closing connection:", closeError);
-      }
-    }
   }
 };
