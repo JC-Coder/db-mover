@@ -1,7 +1,8 @@
 import { Client } from "pg";
 import { addLog, updateJob } from "../../lib/jobManager";
-import { connectToPostgres, createPostgresClient } from "./connection";
+import { connectToPostgres, createPostgresClient, quoteIdentifier } from "./connection";
 import { copyTableRows } from "./copyTable";
+import { readRowSecurity } from "./rowSecurity";
 
 const getDbName = (uri: string): string => {
   try {
@@ -60,9 +61,6 @@ const createDatabaseIfNotExists = async (
     }
   }
 };
-
-const quoteIdentifier = (value: string): string =>
-  `"${value.replace(/"/g, '""')}"`;
 
 const extractSequenceRegclass = (columnDefault: string): string | null => {
   const match = columnDefault.match(/nextval\('([^']+)'::regclass\)/);
@@ -178,6 +176,8 @@ const connectToSource = async (uri: string): Promise<Client> => {
     // role-level timeout cutting off a long table read.
     await client.query("SET extra_float_digits = 3");
     await client.query("SET statement_timeout = 0");
+    // Also like pg_dump: fail when policies hide rows from this user, instead of copying the rest.
+    await client.query("SET row_security = off");
 
     // format_type and friends omit the schema of anything on the search_path. public
     // must come first so a same-named object in another schema cannot shadow it.
@@ -508,6 +508,24 @@ export const runCopyMigration = async (
       `Found ${tables.length} tables to migrate: ${tables.join(", ")}`
     );
 
+    const replaced = await targetClient.query(
+      `
+        SELECT table_name::text AS name
+        FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name::text = ANY($1::text[])
+        ORDER BY table_name
+      `,
+      [tables]
+    );
+    if (replaced.rows.length > 0) {
+      addLog(
+        jobId,
+        `Notice: Replacing tables that already exist in the target: ${replaced.rows
+          .map((row) => row.name)
+          .join(", ")}`
+      );
+    }
+
     const partitioned = await sourceClient.query(
       `
         SELECT c.relname::text AS name
@@ -531,6 +549,8 @@ export const runCopyMigration = async (
     if (extensions.length > 0) {
       await ensureExtensions(targetClient, extensions, jobId);
     }
+
+    const rowSecurity = await readRowSecurity(sourceClient, tables);
 
     const versionResult = await sourceClient.query("SHOW server_version_num");
     const generatedType =
@@ -732,6 +752,10 @@ export const runCopyMigration = async (
         )});`;
 
         await targetClient.query(createTableSQL);
+        if (rowSecurity.enabled.has(tableName)) {
+          // Before any rows arrive, so a job that stops halfway never leaves them readable.
+          await targetClient.query(`ALTER TABLE ${tableRef} ENABLE ROW LEVEL SECURITY`);
+        }
         addLog(jobId, `Created table structure: ${tableName}`);
 
         const columnList = columnInfo.rows
@@ -908,6 +932,34 @@ export const runCopyMigration = async (
         tableErrors.push(
           `${fk.tableName} (FK ${fk.constraintName}): ${errorMessage}`
         );
+      }
+    }
+
+    // Policies can refer to other tables, so they also wait until every table is present.
+    for (const policy of rowSecurity.policies) {
+      try {
+        await targetClient.query(policy.sql);
+        addLog(jobId, `Created security policy: ${policy.name} on ${policy.table}`);
+      } catch (error: unknown) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const effect = rowSecurity.enabled.has(policy.table)
+          ? " Row-level security is on, so the rows it would allow stay hidden until you add it."
+          : "";
+        addLog(
+          jobId,
+          `Warning: could not create security policy ${policy.name} on ${policy.table}: ${errorMessage}.${effect}`
+        );
+      }
+    }
+    for (const tableName of rowSecurity.forced) {
+      try {
+        await targetClient.query(
+          `ALTER TABLE public.${quoteIdentifier(tableName)} FORCE ROW LEVEL SECURITY`
+        );
+      } catch (error: unknown) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        addLog(jobId, `Error forcing row-level security on ${tableName}: ${errorMessage}`);
+        tableErrors.push(`${tableName} (row-level security): ${errorMessage}`);
       }
     }
 

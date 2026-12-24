@@ -1,5 +1,12 @@
-import { Firestore } from "firebase-admin/firestore";
+import {
+  CollectionReference,
+  DocumentData,
+  DocumentSnapshot,
+  Firestore,
+  GrpcStatus,
+} from "firebase-admin/firestore";
 import { addLog, updateJob } from "../../lib/jobManager";
+import { readCollection, retargetReferences, selectRootCollections } from "./firestore";
 import { FirebaseMode, IInitializeApp, initializer } from "./helper";
 import { Database } from "firebase-admin/database";
 import { ServiceAccount } from "firebase-admin";
@@ -72,7 +79,16 @@ async function migrateDatabase(
     );
   }
 }
-const MAX_DEPTH = 15;
+
+const MAX_WRITE_ATTEMPTS = 5;
+const MAX_LOGGED_FAILURES = 10;
+const TEMPORARY_ERRORS = [
+  GrpcStatus.ABORTED,
+  GrpcStatus.DEADLINE_EXCEEDED,
+  GrpcStatus.INTERNAL,
+  GrpcStatus.RESOURCE_EXHAUSTED,
+  GrpcStatus.UNAVAILABLE,
+];
 
 async function migrateFirestore(
   sourceFirestore: Firestore,
@@ -80,168 +96,62 @@ async function migrateFirestore(
   jobId: string,
   selectedObjects?: string[],
 ) {
-  let collections = await sourceFirestore.listCollections();
-  if (selectedObjects && selectedObjects.length > 0) {
-    const selectedSet = new Set(selectedObjects);
-    collections = collections.filter((col) => selectedSet.has(col.id));
-    if (collections.length === 0) {
-      throw new Error(
-        "None of the selected collections exist in the source database. Re-open the selection and choose collections from this source.",
-      );
-    }
+  const collections = await selectRootCollections(sourceFirestore, selectedObjects);
+  if (selectedObjects?.length) {
     addLog(jobId, `Selective Firestore migration enabled (${collections.length} collections selected)`);
   }
-  let collectionCount = 0;
+
   const writer = targetFirestore.bulkWriter();
+  writer.onWriteError(
+    (error) => TEMPORARY_ERRORS.includes(error.code) && error.failedAttempts < MAX_WRITE_ATTEMPTS,
+  );
 
-  writer.onWriteError((error) => {
-    addLog(
-      jobId,
-      `Error writing document [${error.documentRef.path}]: ${error.message}`,
-    );
-    return false;
-  });
+  let collectionsCopied = 0;
+  let documentsCopied = 0;
+  let documentsFailed = 0;
+  let firstFailure = "";
 
-  for (const col of collections) {
-    addLog(
-      jobId,
-      `Processing [${sourceFirestore.databaseId}.${col.id}] -> [${targetFirestore.databaseId}.${col.id}]`,
-    );
-    collectionCount++;
-    await migrateCollectionRecursive(
-      sourceFirestore,
-      targetFirestore,
-      col.id,
-      jobId,
-      writer,
-      collectionCount,
-      0,
-    );
-    addLog(
-      jobId,
-      `Sent ${col.id} collection for storage (${collectionCount}/${collections.length})`,
-    );
-  }
-
-  addLog(jobId, "Waiting for Firestore writes to complete...");
-  await writer.close();
-}
-
-async function migrateDocWithSubs(
-  sourceFirestore: Firestore,
-  targetFirestore: Firestore,
-  docPath: string,
-  jobId: string,
-  writer: ReturnType<typeof targetFirestore.bulkWriter>,
-  depth: number,
-) {
-  if (depth >= MAX_DEPTH) {
-    addLog(
-      jobId,
-      `Warning: Maximum depth reached at ${docPath}. Skipping deeper sub-collections.`,
-    );
-    return 0;
-  }
-
-  const sourceRef = sourceFirestore.doc(docPath);
-  const targetRef = targetFirestore.doc(docPath);
-
-  const snap = await sourceRef.get();
-  if (!snap.exists) return 0;
-
-  try {
-    writer.set(targetRef, snap.data() || {});
-  } catch (e) {
-    addLog(
-      jobId,
-      `Failed to queue write for ${docPath}: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
-
-  const subCollections = await sourceRef.listCollections();
-
-  for (const sub of subCollections) {
-    await migrateCollectionRecursive(
-      sourceFirestore,
-      targetFirestore,
-      `${docPath}/${sub.id}`,
-      jobId,
-      writer,
-      1,
-      depth + 1,
-    );
-  }
-
-  return subCollections.length;
-}
-
-async function migrateCollectionRecursive(
-  sourceFirestore: Firestore,
-  targetFirestore: Firestore,
-  collectionPath: string,
-  jobId: string,
-  writer: ReturnType<typeof targetFirestore.bulkWriter>,
-  colCount: number = 1,
-  depth: number = 0,
-) {
-  let lastDoc: any = null;
-  const BATCH = 100;
-  const id = "__name__";
-  let docTotal = 0;
-
-  if (depth >= MAX_DEPTH) {
-    return;
-  }
-
-  while (true) {
-    let query = sourceFirestore
-      .collection(collectionPath)
-      .orderBy(id)
-      .limit(BATCH);
-
-    if (lastDoc) {
-      query = sourceFirestore
-        .collection(collectionPath)
-        .orderBy(id)
-        .startAfter(lastDoc)
-        .limit(BATCH);
+  const copyDocument = async (document: DocumentSnapshot): Promise<void> => {
+    try {
+      const data = retargetReferences(document.data(), targetFirestore) as DocumentData;
+      await writer.set(targetFirestore.doc(document.ref.path), data);
+      documentsCopied += 1;
+    } catch (error) {
+      const failure = `${document.ref.path}: ${error instanceof Error ? error.message : String(error)}`;
+      if (documentsFailed === 0) firstFailure = failure;
+      if (documentsFailed < MAX_LOGGED_FAILURES) addLog(jobId, `Error writing document ${failure}`);
+      documentsFailed += 1;
     }
+  };
 
-    const snap = await query.get();
-    if (snap.empty) break;
-
-    for (const doc of snap.docs) {
-      const path = `${collectionPath}/${doc.id}`;
-      const targetRef = targetFirestore.doc(path);
-
-      try {
-        writer.set(targetRef, doc.data());
-        docTotal++;
-        await migrateDocWithSubs(
-          sourceFirestore,
-          targetFirestore,
-          path,
-          jobId,
-          writer,
-          depth,
-        );
-      } catch (e) {
-        addLog(
-          jobId,
-          `Failed to queue write for ${path}: ${e instanceof Error ? e.message : String(e)}`,
-        );
-      }
-
-      lastDoc = doc;
+  const copyCollection = async (collection: CollectionReference): Promise<void> => {
+    for await (const { documents, subcollections } of readCollection(collection)) {
+      const writes = documents.map(copyDocument);
+      await writer.flush();
+      await Promise.all(writes);
+      updateJob(jobId, { stats: { collections: collectionsCopied, documents: documentsCopied } });
+      for (const subcollection of subcollections) await copyCollection(subcollection);
     }
+  };
 
+  for (const collection of collections) {
+    addLog(
+      jobId,
+      `Processing [${sourceFirestore.databaseId}.${collection.id}] -> [${targetFirestore.databaseId}.${collection.id}]`,
+    );
+    await copyCollection(collection);
+    collectionsCopied += 1;
     updateJob(jobId, {
-      stats: {
-        collections: colCount,
-        documents: docTotal,
-      },
+      progress: (collectionsCopied / collections.length) * 100,
+      stats: { collections: collectionsCopied, documents: documentsCopied },
     });
-    if (snap.size < BATCH) break;
+    addLog(jobId, `Finished ${collection.id} (${collectionsCopied}/${collections.length})`);
+  }
+  await writer.close();
+
+  addLog(jobId, `Copied ${documentsCopied} documents.`);
+  if (documentsFailed > 0) {
+    throw new Error(`${documentsFailed} documents could not be written. First failure: ${firstFailure}`);
   }
 }
 

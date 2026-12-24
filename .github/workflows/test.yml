@@ -57,6 +57,16 @@ jobs:
         ports: ["27028:27017"]
         options: >-
           --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'" --health-interval 5s --health-timeout 5s --health-retries 20
+      redis-source:
+        image: redis:7-alpine
+        ports: ["6389:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 5s --health-retries 20
+      redis-target:
+        image: redis:7-alpine
+        ports: ["6390:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,4 +75,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: docker compose -f docker-compose.test.yml --profile firebase up -d --wait firebase-emulator
       - run: npm test
+        env:
+          TEST_FIRESTORE_HOST: localhost:8088

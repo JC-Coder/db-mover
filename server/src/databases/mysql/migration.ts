@@ -252,6 +252,19 @@ export const runCopyMigration = async (
     );
 
     let totalRowsCopied = 0;
+    const [replaced] = await targetConnection.query<mysql.RowDataPacket[]>(
+      `SELECT TABLE_NAME AS name FROM information_schema.tables
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME IN (?)
+       ORDER BY TABLE_NAME`,
+      [tablesList]
+    );
+    if (replaced.length > 0) {
+      addLog(
+        jobId,
+        `Notice: Replacing tables that already exist in the target: ${replaced.map((row) => row.name).join(", ")}`
+      );
+    }
+
     const totalTables = tablesList.length;
     let tablesProcessed = 0;
     const migratedTableSet = new Set(tablesList);

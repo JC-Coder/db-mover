@@ -6,10 +6,10 @@ import { Readable } from "stream";
 export const collectExport = async (
   run: (archive: Archiver) => Promise<void>,
 ): Promise<Record<string, unknown>> => {
-  const entries: Array<{ name: string; stream: Readable }> = [];
+  const entries: Array<{ name: string; stream: Readable | string }> = [];
   const files: Record<string, unknown> = {};
   const archive = Object.assign(new EventEmitter(), {
-    append: (stream: Readable, { name }: { name: string }) => entries.push({ name, stream }),
+    append: (stream: Readable | string, { name }: { name: string }) => entries.push({ name, stream }),
     finalize: async () => {
       for (const { name, stream } of entries) {
         let content = "";

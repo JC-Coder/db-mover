@@ -107,18 +107,25 @@ npm run seed-firebase --workspace=server -- --cred ./service-account.json --url 
 
 ## Automated tests
 
-`npm test` runs PostgreSQL, MySQL and MongoDB copies and exports against real servers. It uses the
-containers above by default, and creates and drops its own databases, so seeded fixtures are
-left alone:
+`npm test` runs PostgreSQL, MySQL, MongoDB and Redis copies and exports against real servers. It uses the
+containers above by default, and creates and drops its own databases (Redis uses number 15), so
+seeded fixtures are left alone:
 
 ```bash
-docker compose -f docker-compose.test.yml up -d --wait postgres-source postgres-target mysql-source mysql-target mongo-source mongo-target
+docker compose -f docker-compose.test.yml up -d --wait postgres-source postgres-target mysql-source mysql-target mongo-source mongo-target redis-source redis-target
 npm test
 ```
 
+The Firestore tests are skipped unless the emulator is running and `TEST_FIRESTORE_HOST` points at it:
+
+```bash
+docker compose -f docker-compose.test.yml --profile firebase up -d --wait firebase-emulator
+TEST_FIRESTORE_HOST=localhost:8088 npm test
+```
+
 Set `TEST_PG_SOURCE_URL`, `TEST_PG_TARGET_URL`, `TEST_MYSQL_SOURCE_URL`, `TEST_MYSQL_TARGET_URL`,
-`TEST_MONGO_SOURCE_URL` and `TEST_MONGO_TARGET_URL` to test other servers (the MySQL and MongoDB
-ones without a database name). The roles need superuser rights, since the tests create
+`TEST_MONGO_SOURCE_URL`, `TEST_MONGO_TARGET_URL`, `TEST_REDIS_SOURCE_URL` and `TEST_REDIS_TARGET_URL`
+to test other servers (the MySQL, MongoDB and Redis ones without a database name). The roles need superuser rights, since the tests create
 databases, extensions and event triggers.
 The same tests run on every pull request.
 

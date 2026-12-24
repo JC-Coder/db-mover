@@ -36,6 +36,7 @@ import {
   listBrowserObjects,
   previewBrowserObject,
 } from "./services/browser";
+import { findReplacedTables } from "./services/replacedTables";
 import {
   getTestimonials,
   addTestimonial,
@@ -713,6 +714,18 @@ app.post("/api/browser/preview", async (c) => {
 
     console.error("Browser preview error:", error);
     return c.json({ error: "Failed to preview database object" }, 500);
+  }
+});
+
+app.post("/api/migrate/replaced-tables", async (c) => {
+  try {
+    return c.json({ tables: await findReplacedTables(await c.req.json()) });
+  } catch (error) {
+    if (error instanceof BrowserServiceError) {
+      return c.json({ error: error.message }, error.status);
+    }
+    console.error("Replaced tables check failed:", classifyTelemetryError(error));
+    return c.json({ error: "Could not check the target for existing tables" }, 500);
   }
 });
 

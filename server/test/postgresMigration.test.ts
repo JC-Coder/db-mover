@@ -1,6 +1,8 @@
 import { execute, scalar, withDatabasePair } from "./postgresHarness";
+import { collectExport } from "./collectExport";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runDownload } from "../src/databases/postgres/download";
 import { runCopyMigration } from "../src/databases/postgres/migration";
 import { createJob } from "../src/lib/jobManager";
 
@@ -233,3 +235,66 @@ test("a selective copy skips foreign keys to tables left behind", () =>
     assert.equal(await scalar(targetUri, "SELECT count(*)::int FROM orders"), 2);
     assert.equal(await scalar(targetUri, "SELECT count(*)::int FROM pg_constraint WHERE contype = 'f'"), 0);
   }));
+
+test("keeps row-level security and its policies", () =>
+  withDatabasePair(
+    `CREATE TABLE teams (id int PRIMARY KEY, owner text);
+     CREATE TABLE a_notes (id int, team int, body text);
+     CREATE TABLE open_table (id int);
+     INSERT INTO teams VALUES (1, 'x'); INSERT INTO a_notes VALUES (1, 1, 'secret');
+     ALTER TABLE a_notes ENABLE ROW LEVEL SECURITY;
+     ALTER TABLE teams ENABLE ROW LEVEL SECURITY; ALTER TABLE teams FORCE ROW LEVEL SECURITY;
+     CREATE POLICY "own team" ON a_notes FOR SELECT
+       USING (EXISTS (SELECT 1 FROM teams t WHERE t.id = team AND t.owner = current_user));
+     CREATE POLICY writes ON a_notes AS RESTRICTIVE FOR INSERT TO pg_monitor, pg_read_all_data WITH CHECK (team > 0);
+     CREATE SCHEMA auth; CREATE FUNCTION auth.uid() RETURNS int LANGUAGE sql AS 'SELECT 1';
+     CREATE POLICY everything ON teams USING (auth.uid() = 1) WITH CHECK (id < 100);`,
+    async ({ copy, sourceUri, targetUri }) => {
+      await execute(targetUri, "CREATE SCHEMA auth; CREATE FUNCTION auth.uid() RETURNS int LANGUAGE sql AS 'SELECT 1'");
+      const job = await copy();
+      assert.equal(job.status, "completed", job.error);
+      for (const read of [
+        "SELECT * FROM pg_policies ORDER BY tablename, policyname",
+        "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname",
+      ]) {
+        assert.deepEqual((await execute(targetUri, read)).rows, (await execute(sourceUri, read)).rows);
+      }
+      assert.equal(await scalar(targetUri, "SELECT count(*)::int FROM a_notes"), 1);
+    },
+  ));
+
+test("keeps a table locked and warns when a policy cannot be recreated", () =>
+  withDatabasePair(
+    `CREATE TABLE t (id int); INSERT INTO t VALUES (1);
+     ALTER TABLE t ENABLE ROW LEVEL SECURITY;
+     CREATE SCHEMA helpers; CREATE FUNCTION helpers.allowed() RETURNS boolean LANGUAGE sql AS 'SELECT true';
+     CREATE POLICY needs_helper ON t USING (helpers.allowed());`,
+    async ({ copy, targetUri }) => {
+      const job = await copy();
+      assert.equal(job.status, "completed", job.error);
+      assert.equal(await scalar(targetUri, "SELECT relrowsecurity FROM pg_class WHERE oid = 't'::regclass"), true);
+      assert.ok(job.logs.some((line) => /^Warning: .*needs_helper/.test(line)), job.logs.join("\n"));
+    },
+  ));
+
+test("fails instead of copying only the rows that the source user may see", () =>
+  withDatabasePair(
+    `CREATE TABLE t (id int); INSERT INTO t VALUES (1), (2);
+     ALTER TABLE t ENABLE ROW LEVEL SECURITY; CREATE POLICY partial ON t USING (id = 1);`,
+    async ({ sourceUri, targetUri }) => {
+      const role = `dbmover_reader_${process.pid}`;
+      await execute(sourceUri, `CREATE ROLE ${role} LOGIN PASSWORD 'pw'; GRANT SELECT ON t TO ${role};`);
+      try {
+        const readerUri = new URL(sourceUri);
+        readerUri.username = role;
+        readerUri.password = "pw";
+        const job = createJob("copy", "postgres");
+        await runCopyMigration(job.id, readerUri.toString(), targetUri);
+        assert.equal(job.status, "failed");
+        assert.match(job.error ?? "", /row-level security/);
+        await assert.rejects(collectExport((archive) => runDownload(readerUri.toString(), archive)), /row-level security/);
+      } finally {
+        await execute(sourceUri, `DROP OWNED BY ${role}; DROP ROLE ${role};`);
+      }
+    },
+  ));
