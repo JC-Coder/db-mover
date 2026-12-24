@@ -107,18 +107,19 @@ npm run seed-firebase --workspace=server -- --cred ./service-account.json --url 
 
 ## Automated tests
 
-`npm test` runs PostgreSQL and MySQL copies and exports against real servers. It uses the
+`npm test` runs PostgreSQL, MySQL and MongoDB copies and exports against real servers. It uses the
 containers above by default, and creates and drops its own databases, so seeded fixtures are
 left alone:
 
 ```bash
-docker compose -f docker-compose.test.yml up -d --wait postgres-source postgres-target mysql-source mysql-target
+docker compose -f docker-compose.test.yml up -d --wait postgres-source postgres-target mysql-source mysql-target mongo-source mongo-target
 npm test
 ```
 
-Set `TEST_PG_SOURCE_URL`, `TEST_PG_TARGET_URL`, `TEST_MYSQL_SOURCE_URL` and
-`TEST_MYSQL_TARGET_URL` to test other servers (the MySQL ones without a database name). The
-roles need superuser rights, since the tests create databases, extensions and event triggers.
+Set `TEST_PG_SOURCE_URL`, `TEST_PG_TARGET_URL`, `TEST_MYSQL_SOURCE_URL`, `TEST_MYSQL_TARGET_URL`,
+`TEST_MONGO_SOURCE_URL` and `TEST_MONGO_TARGET_URL` to test other servers (the MySQL and MongoDB
+ones without a database name). The roles need superuser rights, since the tests create
+databases, extensions and event triggers.
 The same tests run on every pull request.
 
 ## Running one engine

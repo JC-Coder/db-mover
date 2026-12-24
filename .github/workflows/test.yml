@@ -47,6 +47,16 @@ jobs:
         ports: ["3317:3306"]
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pdbmover" --health-interval 5s --health-timeout 5s --health-retries 30
+      mongo-source:
+        image: mongo:7
+        ports: ["27027:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'" --health-interval 5s --health-timeout 5s --health-retries 20
+      mongo-target:
+        image: mongo:7
+        ports: ["27028:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'" --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

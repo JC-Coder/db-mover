@@ -1,5 +1,44 @@
-import { MongoClient } from "mongodb";
+import { MongoClient, MongoError, MongoServerError } from "mongodb";
 import { addLog, updateJob } from "../../lib/jobManager";
+import {
+  connectToMongo,
+  createSelection,
+  EXACT_VALUES,
+  getDatabaseName,
+  getDatabaseNames,
+} from "./connection";
+import {
+  copyDocuments,
+  copyIndexes,
+  createWithSettings,
+  ICollectionInfo,
+} from "./copyCollection";
+
+interface IPlannedCollection {
+  database: string;
+  info: ICollectionInfo;
+}
+
+const isView = ({ info }: IPlannedCollection): boolean => info.type === "view";
+
+const planCollections = async (
+  client: MongoClient,
+  databases: string[],
+  selectedObjects?: string[],
+): Promise<IPlannedCollection[]> => {
+  const isSelected = createSelection(selectedObjects);
+  const planned: IPlannedCollection[] = [];
+  for (const database of databases) {
+    const collections: ICollectionInfo[] = await client
+      .db(database)
+      .listCollections({}, EXACT_VALUES)
+      .toArray();
+    for (const info of collections) {
+      if (isSelected(database, info.name)) planned.push({ database, info });
+    }
+  }
+  return planned;
+};
 
 export const runCopyMigration = async (
   jobId: string,
@@ -14,83 +53,27 @@ export const runCopyMigration = async (
     updateJob(jobId, { status: "running", progress: 0 });
     addLog(jobId, "Starting migration...");
 
-    // 1. Connect
     addLog(jobId, "Connecting to source database...");
-    sourceClient = new MongoClient(sourceUri);
-    await sourceClient.connect();
+    sourceClient = await connectToMongo(sourceUri);
     addLog(jobId, "Connected to source.");
 
     addLog(jobId, "Connecting to target database...");
-    targetClient = new MongoClient(targetUri);
-    await targetClient.connect();
+    targetClient = await connectToMongo(targetUri);
     addLog(jobId, "Connected to target.");
 
-    const getDbName = (uri: string) => {
-      try {
-        const url = new URL(uri);
-        return url.pathname.replace(/^\//, "").split("?")[0];
-      } catch (e) {
-        const parts = uri.split("/");
-        return parts.length > 3 ? parts[3].split("?")[0] : "";
-      }
-    };
+    if (!getDatabaseName(sourceUri)) {
+      addLog(jobId, "No source database specified. Listing all user databases...");
+    }
+    const databases = await getDatabaseNames(sourceClient, sourceUri);
+    addLog(jobId, `Found ${databases.length} databases to migrate: ${databases.join(", ")}`);
 
-    const sourceDbName = getDbName(sourceUri);
-    const targetDbName = getDbName(targetUri);
-
-    const sourceDbNames: string[] = [];
-    if (sourceDbName) {
-      sourceDbNames.push(sourceDbName);
-    } else {
-      addLog(
-        jobId,
-        "No source database specified. Listing all user databases..."
-      );
-      const dbs = await sourceClient.db("admin").admin().listDatabases();
-      sourceDbNames.push(
-        ...dbs.databases
-          .map((d) => d.name)
-          .filter((name) => !["admin", "local", "config"].includes(name))
-      );
+    const isSelective = Boolean(selectedObjects?.length);
+    if (isSelective) {
+      addLog(jobId, `Selective migration enabled (${selectedObjects?.length} collections selected)`);
     }
 
-    addLog(
-      jobId,
-      `Found ${sourceDbNames.length} databases to migrate: ${sourceDbNames.join(
-        ", "
-      )}`
-    );
-
-    const selectedSet = selectedObjects && selectedObjects.length > 0 ? new Set(selectedObjects) : null;
-    if (selectedSet) {
-      addLog(
-        jobId,
-        `Selective migration enabled (${selectedSet.size} collections selected)`
-      );
-    }
-
-    // Collection names are only unique within a database, and this loop can span
-    // several, so a qualified "db.collection" entry has to match too.
-    const isSelected = (dbName: string, colName: string) =>
-      !selectedSet ||
-      selectedSet.has(`${dbName}.${colName}`) ||
-      selectedSet.has(colName);
-
-    let totalDocsCopied = 0;
-    let totalCollections = 0;
-
-    // First pass to count collections
-    for (const dbName of sourceDbNames) {
-      const collections = await sourceClient
-        .db(dbName)
-        .listCollections()
-        .toArray();
-      totalCollections += collections.filter(
-        (c) => !c.name.startsWith("system.") && isSelected(dbName, c.name)
-      ).length;
-    }
-
-    if (selectedSet && totalCollections === 0) {
+    const planned = await planCollections(sourceClient, databases, selectedObjects);
+    if (isSelective && planned.length === 0) {
       // An explicit selection that matches nothing means the selection is stale
       // (usually saved against a different source). Completing here would report
       // success for a migration that moved no data at all.
@@ -99,73 +82,94 @@ export const runCopyMigration = async (
       );
     }
 
+    const targetDatabaseName = getDatabaseName(targetUri);
+    const collectionErrors: string[] = [];
+    let documentsCopied = 0;
     let collectionsProcessed = 0;
 
-    for (const dbName of sourceDbNames) {
-      addLog(jobId, `Starting migration for database: ${dbName}`);
-      const sourceDb = sourceClient.db(dbName);
+    const copyCollection = async ({ database, info }: IPlannedCollection): Promise<void> => {
+      const label = `${database}.${info.name}`;
+      const source = sourceClient!.db(database).collection(info.name);
+      const targetDb = targetClient!.db(targetDatabaseName || database);
+      addLog(jobId, `Processing [${label}] -> [${targetDb.databaseName}.${info.name}]`);
 
-      // If target had a DB name, we use that. If not, we use the source DB name on the target server.
-      const currentTargetDbName = targetDbName || dbName;
-      const targetDb = targetClient.db(currentTargetDbName);
+      const isCreated = await createWithSettings(targetDb, info);
+      if (!isCreated) {
+        addLog(jobId, `Notice: ${info.name} already exists on the target, so its settings were kept.`);
+      }
 
-      const collections = await sourceDb.listCollections().toArray();
-
-      for (const colInfo of collections) {
-        const colName = colInfo.name;
-        if (colName.startsWith("system.")) continue;
-        if (!isSelected(dbName, colName)) continue;
-
+      const result = await copyDocuments(
+        source,
+        targetDb.collection(info.name),
+        // Documents can be older than the rule on their own collection. A rule that was
+        // already on the target is respected.
+        isCreated && Boolean(info.options?.validator),
+        (copied) =>
+          updateJob(jobId, {
+            stats: { collections: collectionsProcessed, documents: documentsCopied + copied },
+          }),
+      );
+      documentsCopied += result.copied;
+      addLog(jobId, `Copied ${result.copied} documents from ${label}`);
+      if (result.alreadyPresent > 0) {
         addLog(
           jobId,
-          `Processing [${dbName}.${colName}] -> [${currentTargetDbName}.${colName}]`
+          `Warning: ${result.alreadyPresent} documents from ${info.name} were not copied because the target already has documents with the same _id.`
         );
-
-        const sourceCol = sourceDb.collection(colName);
-        const targetCol = targetDb.collection(colName);
-
-        const cursor = sourceCol.find();
-        let batch = [];
-        const BATCH_SIZE = 1000;
-
-        for await (const doc of cursor) {
-          batch.push(doc);
-          if (batch.length >= BATCH_SIZE) {
-            await targetCol
-              .insertMany(batch, { ordered: false })
-              .catch((err) => {
-                if (err.code !== 11000) console.error(err);
-              });
-            totalDocsCopied += batch.length;
-            batch = [];
-
-            updateJob(jobId, {
-              stats: {
-                collections: collectionsProcessed,
-                documents: totalDocsCopied,
-              },
-            });
-          }
-        }
-
-        if (batch.length > 0) {
-          await targetCol.insertMany(batch, { ordered: false }).catch((err) => {
-            if (err.code !== 11000) console.error(err);
-          });
-          totalDocsCopied += batch.length;
-        }
-
-        collectionsProcessed++;
-        const progress = (collectionsProcessed / totalCollections) * 100;
-        updateJob(jobId, {
-          progress,
-          stats: {
-            collections: collectionsProcessed,
-            documents: totalDocsCopied,
-          },
-        });
-        addLog(jobId, `Finished collection: ${dbName}.${colName}`);
       }
+
+      for (const failure of await copyIndexes(source, targetDb)) {
+        addLog(jobId, `Warning: Could not create an index on ${info.name}. ${failure}`);
+      }
+
+      if (result.rejected > 0) {
+        throw new Error(
+          `${result.rejected} documents were rejected by the target (${result.reason})`
+        );
+      }
+    };
+
+    const copyView = async ({ database, info }: IPlannedCollection): Promise<void> => {
+      const targetDb = targetClient!.db(targetDatabaseName || database);
+      if (!(await createWithSettings(targetDb, info))) {
+        addLog(jobId, `Warning: ${info.name} already exists on the target, so the view was not copied.`);
+        return;
+      }
+      addLog(jobId, `Created view: ${database}.${info.name}`);
+      const viewOn = info.options?.viewOn;
+      if (!planned.some((other) => other.database === database && other.info.name === viewOn)) {
+        addLog(jobId, `Warning: View ${info.name} reads from ${viewOn}, which is not part of this copy.`);
+      }
+    };
+
+    const collectionsThenViews = [
+      ...planned.filter((item) => !isView(item)),
+      ...planned.filter(isView),
+    ];
+    for (const item of collectionsThenViews) {
+      const label = `${item.database}.${item.info.name}`;
+      try {
+        await (isView(item) ? copyView(item) : copyCollection(item));
+        addLog(jobId, `Finished: ${label}`);
+      } catch (error: unknown) {
+        // Anything but a refusal by the server, such as a lost connection, would fail
+        // every remaining collection too.
+        if (error instanceof MongoError && !(error instanceof MongoServerError)) throw error;
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        addLog(jobId, `Error processing ${label}: ${errorMessage}`);
+        collectionErrors.push(`${item.info.name}: ${errorMessage}`);
+      }
+      collectionsProcessed++;
+      updateJob(jobId, {
+        progress: (collectionsProcessed / planned.length) * 100,
+        stats: { collections: collectionsProcessed, documents: documentsCopied },
+      });
+    }
+
+    if (collectionErrors.length > 0) {
+      throw new Error(
+        `MongoDB migration finished with ${collectionErrors.length} collection errors: ${collectionErrors.join(" | ")}`
+      );
     }
 
     addLog(jobId, "Migration completed successfully!");
