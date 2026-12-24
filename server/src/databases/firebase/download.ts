@@ -1,5 +1,7 @@
 import { ServiceAccount } from "firebase-admin/app";
+import { CollectionReference } from "firebase-admin/firestore";
 import archiver from "archiver";
+import { readCollection, selectRootCollections } from "./firestore";
 import { FirebaseMode, IInitializeApp, initializer } from "./helper";
 
 export const runDownload = async (
@@ -91,8 +93,6 @@ const downloadRealTimeDatabase = async (
   return await archive.finalize();
 };
 
-const FIRESTORE_DOWNLOAD_MAX_DEPTH = 10;
-
 const downloadFirestore = async (
   client: IInitializeApp,
   archive: archiver.Archiver,
@@ -103,48 +103,19 @@ const downloadFirestore = async (
     throw new Error("Firestore client was not initialised.");
   }
 
-  const downloadCollection = async (col: any, path: string, depth: number) => {
-    if (depth > FIRESTORE_DOWNLOAD_MAX_DEPTH) return;
-
-    const snapshot = await col.get();
-    const docs = [];
-
-    for (const doc of snapshot.docs) {
-      const docData = doc.data();
-      const docPath = `${path}/${doc.id}`;
-
-      docs.push({
-        id: doc.id,
-        data: docData,
-      });
-
-      // Check for sub-collections
-      const subCollections = await doc.ref.listCollections();
-      for (const sub of subCollections) {
-        await downloadCollection(sub, `${docPath}/${sub.id}`, depth + 1);
-      }
+  const downloadCollection = async (collection: CollectionReference): Promise<void> => {
+    const rows: Array<{ id: string; data: unknown }> = [];
+    for await (const { documents, subcollections } of readCollection(collection)) {
+      rows.push(...documents.map((document) => ({ id: document.id, data: document.data() })));
+      for (const subcollection of subcollections) await downloadCollection(subcollection);
     }
-
-    if (docs.length > 0) {
-      archive.append(JSON.stringify(docs), {
-        name: `${path.replace(/\//g, "_")}.json`,
-      });
+    if (rows.length > 0) {
+      archive.append(JSON.stringify(rows), { name: `${collection.path.replace(/\//g, "_")}.json` });
     }
   };
 
-  let rootCollections = await firestore.listCollections();
-  if (selectedObjects && selectedObjects.length > 0) {
-    const selectedSet = new Set(selectedObjects);
-    rootCollections = rootCollections.filter((col) => selectedSet.has(col.id));
-    if (rootCollections.length === 0) {
-      throw new Error(
-        "None of the selected collections exist in the source database. Re-open the selection and choose collections from this source.",
-      );
-    }
-  }
-
-  for (const col of rootCollections) {
-    await downloadCollection(col, col.id, 0);
+  for (const collection of await selectRootCollections(firestore, selectedObjects)) {
+    await downloadCollection(collection);
   }
 
   await archive.finalize();

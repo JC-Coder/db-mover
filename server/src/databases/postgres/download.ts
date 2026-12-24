@@ -52,6 +52,8 @@ export const runDownload = async (
     await client.connect();
     await client.query("SET TIME ZONE 'UTC'");
     await client.query("SET datestyle = 'ISO'");
+    // Fail when policies hide rows from this user, instead of exporting only the rest.
+    await client.query("SET row_security = off");
 
     // Get list of tables
     const tablesResult = await client.query(`

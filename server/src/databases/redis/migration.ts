@@ -1,8 +1,22 @@
 import Redis from "ioredis";
 import { addLog, updateJob } from "../../lib/jobManager";
+import { connectToRedis } from "./connection";
+import { IDumpedKey, readKeys, toRestoreTtl } from "./readKeys";
 
-const getKeyGroup = (key: string) => {
-  return key.includes(":") ? key.split(":")[0] : "ungrouped";
+const MAX_LOGGED_FAILURES = 10;
+
+const restoreKeys = async (
+  target: Redis,
+  keys: IDumpedKey[],
+): Promise<Array<{ key: string; reason: string }>> => {
+  const pipeline = target.pipeline();
+  for (const { key, ttl, value } of keys) pipeline.restore(key, toRestoreTtl(ttl), value, "REPLACE");
+  const results = (await pipeline.exec()) ?? [];
+  // Per-key errors would otherwise hide that the connection is gone.
+  if (target.status !== "ready") throw new Error("The connection to the target was lost.");
+  return results.flatMap(([error], index) =>
+    error ? [{ key: keys[index].key.toString(), reason: error.message }] : [],
+  );
 };
 
 export const runCopyMigration = async (
@@ -11,128 +25,51 @@ export const runCopyMigration = async (
   targetUri: string,
   selectedObjects?: string[],
 ) => {
-  const source = new Redis(sourceUri);
-  const target = new Redis(targetUri);
-  const selectedSet = selectedObjects && selectedObjects.length > 0 ? new Set(selectedObjects) : null;
+  let source: Redis | null = null;
+  let target: Redis | null = null;
 
   try {
     updateJob(jobId, { status: "running", progress: 0 });
+    addLog(jobId, "Connecting to source Redis...");
+    source = await connectToRedis(sourceUri);
+    addLog(jobId, "Connecting to target Redis...");
+    target = await connectToRedis(targetUri);
     addLog(jobId, "Connected to source and target Redis instances");
 
-    if (selectedSet) {
-      addLog(jobId, `Selective migration enabled (${selectedSet.size} key groups selected)`);
+    if (selectedObjects?.length) {
+      addLog(jobId, `Selective migration enabled (${selectedObjects.length} key groups selected)`);
     }
 
-    let cursor = "0";
-    let totalKeys = 0;
+    const totalDocuments = await source.dbsize();
+    addLog(jobId, `Estimated total keys: ${totalDocuments}`);
 
-    // First count to estimate progress (optional, but good for UX)
-    // Note: dbsize is fast but might not be 100% accurate if keys are expiring, but good enough
-    const dbsize = await source.dbsize();
-    addLog(jobId, `Estimated total keys: ${dbsize}`);
-
-    let processedKeys = 0;
-    // Progress is measured against the whole keyspace, so it has to count every key
-    // scanned rather than only the ones a selection kept.
-    let scannedKeys = 0;
-
-    do {
-      const result = await source.scan(cursor, "MATCH", "*", "COUNT", 100);
-      cursor = result[0];
-      let keys = result[1];
-      scannedKeys += keys.length;
-
-      if (selectedSet) {
-        keys = keys.filter((key) => selectedSet.has(getKeyGroup(key)));
+    let copied = 0;
+    let failed = 0;
+    let firstReason = "";
+    for await (const { keys, progress } of readKeys(source, selectedObjects)) {
+      const failures = await restoreKeys(target, keys);
+      for (const { key, reason } of failures) {
+        if (failed === 0) firstReason = reason;
+        if (failed < MAX_LOGGED_FAILURES) addLog(jobId, `Error restoring key ${key}: ${reason}`);
+        failed += 1;
       }
-
-      if (keys.length > 0) {
-        const pipeline = source.pipeline();
-        keys.forEach((key) => {
-          addLog(jobId, `Copying key: ${key}`);
-          pipeline.dumpBuffer(key);
-          pipeline.pttl(key);
-        });
-
-        const dumpResults = await pipeline.exec();
-
-        if (dumpResults) {
-          const targetPipeline = target.pipeline();
-
-          for (let i = 0; i < dumpResults.length; i += 2) {
-            const [dumpErr, dumpVal] = dumpResults[i];
-            const [pttlErr, pttlVal] = dumpResults[i + 1];
-            const key = keys[i / 2];
-
-            if (dumpErr || pttlErr) {
-              addLog(
-                jobId,
-                `Error getting data for key ${key}: ${dumpErr || pttlErr}`,
-              );
-              continue;
-            }
-
-            if (dumpVal === null) {
-              // Key might have expired or been deleted
-              continue;
-            }
-
-            // TTL: If -1, no expiry (use 0 for restore command).
-            // Restore command expects ttl in ms. 0 means no ttl.
-            const ttl =
-              typeof pttlVal === "number" && pttlVal > 0 ? pttlVal : 0;
-
-            // RESTORE key ttl serialized-value [REPLACE]
-            // We use REPLACE to overwrite if exists
-            targetPipeline.restore(key, ttl, dumpVal as Buffer, "REPLACE");
-          }
-
-          const targetResults = await targetPipeline.exec();
-          if (targetResults) {
-            targetResults.forEach(([err], idx) => {
-              if (err) {
-                addLog(jobId, `Error restoring key: ${err.message}`);
-              }
-            });
-          }
-
-          processedKeys += keys.length;
-
-          // Update progress and stats
-          const progress = Math.min(
-            Math.round((scannedKeys / dbsize) * 100),
-            99,
-          );
-          updateJob(jobId, {
-            progress,
-            stats: {
-              documents: processedKeys,
-              keys: processedKeys,
-              totalDocuments: dbsize,
-            },
-          });
-        }
-      }
-    } while (cursor !== "0");
-
-    if (selectedSet && processedKeys === 0) {
-      // An explicit selection that matches nothing means the selection is stale
-      // (usually saved against a different source). Completing here would report
-      // success for a migration that moved no data at all.
-      throw new Error(
-        "None of the selected key groups exist in the source database. Re-open the selection and choose key groups from this source.",
-      );
+      copied += keys.length - failures.length;
+      updateJob(jobId, { progress, stats: { documents: copied, keys: copied, totalDocuments } });
     }
 
-    addLog(jobId, `Migration completed. Processed ${processedKeys} keys.`);
+    addLog(jobId, `Copied ${copied} keys.`);
+    if (failed > 0) {
+      throw new Error(`${failed} keys were rejected by the target (${firstReason})`);
+    }
+    addLog(jobId, "Migration completed successfully!");
     updateJob(jobId, { status: "completed", progress: 100 });
-  } catch (error) {
+  } catch (error: unknown) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
     console.error("Redis migration failed:", error);
-    addLog(jobId, `Migration failed: ${error}`);
-    updateJob(jobId, { status: "failed" });
-    throw error;
+    addLog(jobId, `Error: ${errorMessage}`);
+    updateJob(jobId, { status: "failed", error: errorMessage });
   } finally {
-    source.disconnect();
-    target.disconnect();
+    source?.disconnect();
+    target?.disconnect();
   }
 };

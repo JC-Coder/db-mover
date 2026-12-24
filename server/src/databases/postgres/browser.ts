@@ -1,14 +1,10 @@
-import { createPostgresClient } from "./connection";
+import { createPostgresClient, quoteIdentifier } from "./connection";
 import {
   IBrowserConnection,
   IBrowserObject,
   IBrowserPreview,
   IBrowserPreviewRequest,
 } from "../types";
-
-const quoteIdentifier = (name: string): string => {
-  return `"${name.replace(/"/g, '""')}"`;
-};
 
 export const listBrowserObjects = async (
   connection: IBrowserConnection,

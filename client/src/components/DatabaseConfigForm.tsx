@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Textarea } from "@/components/ui/textarea";
 import {
 	Download,
@@ -17,9 +17,11 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Uploader } from './ui/uploader';
 import { CheckBox } from './ui/checkbox';
 import { TableSelectionModal } from './TableSelectionModal';
+import { ReplaceTablesDialog } from './ReplaceTablesDialog';
 import { cn } from "@/lib/utils";
 import { DatabaseMode, IBrowseConfig, ICopyConfig, IDownloadConfig, IFirebaseConfig } from "@/types/browser";
 import { trackTelemetry } from "@/lib/telemetry";
+import api from "@/lib/api";
 
 interface IDatabaseConfigFormProps {
 	dbType: string;
@@ -51,6 +53,38 @@ const validateUri = (uri: string, dbType: string): boolean => {
 	};
 	const pattern = patterns[dbType];
 	return pattern ? pattern.test(uri) : false;
+};
+
+const getOverwriteNotice = (dbType: string, firebaseMode: FirebaseMode): string => {
+	switch (dbType) {
+		case 'postgres':
+			return 'Destination tables with the same name are deleted and created again from the source. Views that depend on them are deleted too.';
+		case 'mysql':
+			return 'Destination tables with the same name are deleted and created again from the source.';
+		case 'redis':
+			return 'Destination keys with the same name are overwritten.';
+		case 'firebase':
+			return firebaseMode === 'firestore'
+				? 'Destination documents with the same path are overwritten.'
+				: 'Destination data under the same top-level path is overwritten.';
+		default:
+			return 'Documents already in the destination are left as they are.';
+	}
+};
+
+// Resolves to null when the destination could not be checked.
+const findReplacedTables = async (dbType: string, config: ICopyConfig): Promise<string[] | null> => {
+	try {
+		const response = await api.post<{ tables: string[] }>('/migrate/replaced-tables', {
+			dbType,
+			sourceUri: config.sourceUri,
+			targetUri: config.targetUri,
+			selectedObjects: config.selectedObjects,
+		});
+		return response.data.tables;
+	} catch {
+		return null;
+	}
 };
 
 const DRAFT_KEY = (dbType: string) => `db_mover_draft_${dbType}`;
@@ -188,6 +222,8 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 	// different database is caught on submit rather than filtering away every object.
 	const [selectionSource, setSelectionSource] = useState<string>(() => loadDraft(dbType)?.selectionSource ?? '');
 	const [showTableModal, setShowTableModal] = useState(false);
+	const submitRef = useRef<HTMLButtonElement>(null);
+	const [pendingCopy, setPendingCopy] = useState<{ config: ICopyConfig; tables: string[] | null } | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [verifying, setVerifying] = useState(false);
 	const [showSource, setShowSource] = useState(false);
@@ -378,14 +414,22 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 						setLoading(false); return;
 					}
 				}
-				await onStartCopy({
+				const config: ICopyConfig = {
 					sourceUri,
 					targetUri,
 					firebaseType: firebaseMode,
 					sourceCredent: firebaseSourceConfig,
 					targetCredent: firebaseTargetConfig,
 					selectedObjects: effectiveSelectedObjects,
-				});
+				};
+				if (dbType === 'postgres' || dbType === 'mysql') {
+					const tables = await findReplacedTables(dbType, config);
+					if (tables === null || tables.length > 0) {
+						setPendingCopy({ config, tables });
+						return;
+					}
+				}
+				await onStartCopy(config);
 			} else if (mode === 'download') {
 				if (dbType === 'firebase' && !firebaseSourceConfig) {
 					toast.error('Missing credentials', { description: 'Upload your Firebase Service Account JSON.' });
@@ -410,6 +454,17 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 			}
 		} catch (err) {
 			console.error(err);
+		} finally {
+			setLoading(false);
+		}
+	};
+
+	const handleConfirmReplace = async () => {
+		if (!pendingCopy) return;
+		setPendingCopy(null);
+		setLoading(true);
+		try {
+			await onStartCopy(pendingCopy.config);
 		} finally {
 			setLoading(false);
 		}
@@ -659,6 +714,9 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 										</div>
 									)}
 									<FileUploader id="upload-target" error={firebaseTargetError} config={firebaseTargetConfig} />
+									<p className="text-sm leading-relaxed text-[var(--landing-muted)]">
+										{getOverwriteNotice(dbType, firebaseMode)}
+									</p>
 								</div>
 							</motion.div>
 						)}
@@ -710,6 +768,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 						{verifying ? <><Loader2 className="h-4 w-4 animate-spin" /> Testing connection…</> : 'Test connection'}
 					</button>
 					<button
+						ref={submitRef}
 						type="submit"
 						disabled={loading}
 						className="w-full h-13 rounded-xl bg-[var(--landing-accent)] text-[var(--landing-accent-text)] text-base font-semibold hover:bg-[var(--landing-accent-hover)] transition-colors disabled:opacity-50 flex items-center justify-center gap-2 mt-2 p-3"
@@ -726,6 +785,16 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 					</button>
 				</form>
 			</motion.div>
+
+			{pendingCopy && (
+				<ReplaceTablesDialog
+					tables={pendingCopy.tables}
+					dbType={dbType}
+					returnFocusRef={submitRef}
+					onCancel={() => setPendingCopy(null)}
+					onConfirm={handleConfirmReplace}
+				/>
+			)}
 
 			<TableSelectionModal
 				dbType={dbType}

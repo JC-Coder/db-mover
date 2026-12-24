@@ -1,5 +1,7 @@
 import { Client, ClientConfig } from "pg";
 
+export const quoteIdentifier = (name: string): string => `"${name.replace(/"/g, '""')}"`;
+
 /**
  * pg verifies the certificate for `sslmode=require`, while libpq (psql, pg_dump) only encrypts.
  * Providers with self-signed certificates hand out `require` URLs that would otherwise fail here.
