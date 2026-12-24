@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
+import { loadThirdPartyScript } from "@/lib/thirdPartyScripts";
 import { useTheme } from "@/lib/theme";
 
-export const SUPPORT_WIDGET_IDS = [
+const SUPPORT_WIDGET_IDS = [
   "myhappr-widget-script",
   "myhappr-floating-btn",
   "myhappr-modal-overlay",
@@ -9,9 +10,7 @@ export const SUPPORT_WIDGET_IDS = [
   "myhappr-widget-font",
 ];
 
-export const removeSupportWidget = () => {
-  if (typeof document === "undefined") return;
-
+const removeSupportWidget = () => {
   SUPPORT_WIDGET_IDS.forEach((id) => {
     document.getElementById(id)?.remove();
   });
@@ -71,7 +70,7 @@ export function SupportWidget({
     // instead of the widget's own fixed bottom-right position.
     script.setAttribute("data-inline", "true");
 
-    slot.appendChild(script);
+    loadThirdPartyScript(script, slot);
 
     return removeSupportWidget;
   }, [theme, username, text, title]);

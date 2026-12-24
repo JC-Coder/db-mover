@@ -1,6 +1,8 @@
 import {
   S3Client,
+  DeleteObjectCommand,
   GetObjectCommand,
+  paginateListObjectsV2,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -77,23 +79,52 @@ export const ensureLocalStorageDir = async (): Promise<void> => {
   }
 };
 
-// Removes files left behind when the process restarts before their upload timer fires.
-export const cleanupExpiredLocalExports = async (): Promise<void> => {
-  const dir = getLocalStorageDir();
+const EXPORT_PREFIX = "job_";
+// The folder or bucket can hold other files too.
+const EXPORT_KEY = /^job_\d+_[\w-]+_dump_\d+\.zip$/;
+
+export const deleteExpiredLocalExports = async (dir: string, expiredBefore: Date): Promise<void> => {
   if (!fs.existsSync(dir)) return;
 
-  const expiryTime = Date.now() - getExpiryMilliseconds();
   const entries = await readdir(dir);
-
   await Promise.all(
-    entries.map(async (entry) => {
+    entries.filter((entry) => EXPORT_KEY.test(entry)).map(async (entry) => {
       const filePath = path.join(dir, entry);
       const fileStats = await stat(filePath);
-      if (fileStats.isFile() && fileStats.mtimeMs < expiryTime) {
+      if (fileStats.isFile() && fileStats.mtime < expiredBefore) {
         await unlink(filePath);
       }
     }),
   );
+};
+
+export const deleteExpiredExports = async (
+  client: S3Client,
+  bucket: string,
+  expiredBefore: Date,
+): Promise<void> => {
+  for await (const page of paginateListObjectsV2({ client }, { Bucket: bucket, Prefix: EXPORT_PREFIX })) {
+    for (const { Key, LastModified } of page.Contents ?? []) {
+      if (!Key || !EXPORT_KEY.test(Key) || !LastModified || LastModified >= expiredBefore) continue;
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key }));
+    }
+  }
+};
+
+/** Deletes exports whose download link has expired, including ones from before a restart. */
+export const cleanupExpiredExports = async (): Promise<void> => {
+  const expiredBefore = new Date(Date.now() - getExpiryMilliseconds());
+  try {
+    await deleteExpiredLocalExports(getLocalStorageDir(), expiredBefore);
+    if (isR2Configured()) {
+      await deleteExpiredExports(getS3Client(), getR2Config().bucketName!, expiredBefore);
+    }
+  } catch (error) {
+    console.warn(
+      "Failed to delete expired exports:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 };
 
 export const getLocalFilePath = (key: string): string => {

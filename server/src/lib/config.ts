@@ -26,5 +26,9 @@ export const config = {
     presignedExpiresSeconds: parseInt(env.R2_PRESIGNED_EXPIRES_SECONDS || "7200", 10),
     downloadDirectory: env.DOWNLOAD_STORAGE_DIR || "/tmp/dbmover-downloads",
   },
+  /** Unset, private addresses are blocked only for requests to the hosted domain. */
+  blockPrivateNetworks: env.BLOCK_PRIVATE_NETWORKS
+    ? env.BLOCK_PRIVATE_NETWORKS.trim().toLowerCase() === "true"
+    : undefined,
   mongodbUri: env.MONGODB_URI?.trim(),
 };

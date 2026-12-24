@@ -51,11 +51,13 @@ export type TelemetryErrorCode =
   | "database_not_found"
   | "invalid_uri"
   | "network_unreachable"
+  | "private_address"
   | "aborted"
   | "unsupported_operation"
   | "unknown_error";
 
 const ERROR_PATTERNS: Array<{ code: TelemetryErrorCode; test: RegExp }> = [
+  { code: "private_address", test: /private or local network address/ },
   { code: "auth_failed", test: /auth|password|credential|wrongpass|noauth|access denied|login failed|sasl/ },
   { code: "host_not_found", test: /enotfound|getaddrinfo|eai_again|servernotfound|unknown host|no such host/ },
   { code: "connection_refused", test: /econnrefused|connection refused|econnreset|connection closed|socket hang up/ },

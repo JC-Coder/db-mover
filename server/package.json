@@ -23,7 +23,7 @@
     "firebase-admin": "^13.7.0",
     "hono": "^4.6.14",
     "ioredis": "^5.9.2",
-    "mongodb": "^6.12.0",
+    "mongodb": "^7.10.1",
     "mysql2": "^3.6.5",
     "pg": "^8.11.3",
     "pg-copy-streams": "^7.0.0",

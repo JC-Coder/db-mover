@@ -10,11 +10,8 @@ import { PrivacyPolicyPage } from "@/pages/PrivacyPolicyPage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import { Seo } from "@/components/Seo";
 import { getAppRouteSeo } from "@/lib/seo";
-import {
-  removeSupportWidget,
-  SUPPORT_WIDGET_IDS,
-  SupportWidget,
-} from "@/components/SupportWidget";
+import { SupportWidget } from "@/components/SupportWidget";
+import { hasLoadedThirdPartyScripts, loadThirdPartyScript } from "@/lib/thirdPartyScripts";
 import { ThemeProvider, useTheme } from "@/lib/theme";
 import { trackAppOpenedOnce, trackTelemetry } from "@/lib/telemetry";
 
@@ -73,10 +70,18 @@ function AppRoutes() {
   );
   const isLandingRoute = location.pathname === "/";
 
+  // A script keeps running after its page is gone, and only a full load gets rid of it.
+  const needsReload = isWorkspaceRoute && hasLoadedThirdPartyScripts();
+
   useEffect(() => {
+    if (needsReload) window.location.reload();
+  }, [needsReload]);
+
+  useEffect(() => {
+    if (needsReload) return;
     trackAppOpenedOnce();
     trackTelemetry("page_viewed");
-  }, [location.pathname]);
+  }, [location.pathname, needsReload]);
 
   useEffect(() => {
     if (!location.hash) return;
@@ -99,47 +104,21 @@ function AppRoutes() {
   }, [location.pathname, location.hash]);
 
   useEffect(() => {
-    if (!isWorkspaceRoute) return;
+    if (isWorkspaceRoute || document.querySelector(`script[src="${MADEBY_SRC}"]`)) return;
 
-    removeSupportWidget();
-
-    // The third-party script may finish after route navigation, so remove anything it adds.
-    const observer = new MutationObserver((mutations) => {
-      const addedSupportWidget = mutations.some((mutation) =>
-        [...mutation.addedNodes].some(
-          (node) =>
-            node instanceof HTMLElement && SUPPORT_WIDGET_IDS.includes(node.id),
-        ),
-      );
-
-      if (addedSupportWidget) removeSupportWidget();
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, [isWorkspaceRoute]);
-
-  // The badge can't be removed once drawn, so workspace routes only hide it (see index.css).
-  useEffect(() => {
-    if (isWorkspaceRoute) return;
-
-    if (!document.querySelector(`script[src="${MADEBY_SRC}"]`)) {
-      const script = document.createElement("script");
-      script.src = MADEBY_SRC;
-      script.dataset.key = MADEBY_KEY;
-      script.defer = true;
-      document.body.appendChild(script);
-    }
-
-    const root = document.documentElement;
-    root.toggleAttribute("data-madeby", true);
-    return () => root.removeAttribute("data-madeby");
+    const script = document.createElement("script");
+    script.src = MADEBY_SRC;
+    script.dataset.key = MADEBY_KEY;
+    script.defer = true;
+    loadThirdPartyScript(script, document.body);
   }, [isWorkspaceRoute]);
 
   const launchApp = () => {
     trackTelemetry("landing_cta_clicked");
     navigate("/select");
   };
+
+  if (needsReload) return <RouteFallback />;
 
   return (
     <div
