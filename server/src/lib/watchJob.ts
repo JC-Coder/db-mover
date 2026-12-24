@@ -1,0 +1,48 @@
+import { once } from "events";
+import { setTimeout } from "timers/promises";
+import { Job } from "./jobManager";
+
+const MIN_INTERVAL_MS = 200;
+
+/**
+ * Yields the state of a job as it changes, until it ends. Each update carries only the log lines
+ * that are new since the last one, starting at `logOffset`.
+ */
+export async function* watchJob(job: Job, signal: AbortSignal): AsyncGenerator<string> {
+  let logOffset = 0;
+  let hasChanged = false;
+  const onUpdate = () => {
+    hasChanged = true;
+  };
+  job.emitter.on("update", onUpdate);
+
+  try {
+    while (!signal.aborted) {
+      hasChanged = false;
+      const isFinished = job.status === "completed" || job.status === "failed";
+      const logs = job.logs.slice(logOffset);
+      yield JSON.stringify({
+        status: job.status,
+        progress: job.progress,
+        logs,
+        logOffset,
+        stats: job.stats,
+        dbType: job.dbType,
+        type: job.type,
+        selectedObjects: job.selectedObjects,
+        downloadUrl: job.downloadUrl,
+        downloadExpiry: job.downloadExpiry,
+        fileSizeBytes: job.fileSizeBytes,
+        error: job.error,
+      });
+      if (isFinished) return;
+      logOffset += logs.length;
+      await setTimeout(MIN_INTERVAL_MS, undefined, { signal });
+      if (!hasChanged) await once(job.emitter, "update", { signal });
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    job.emitter.off("update", onUpdate);
+  }
+}

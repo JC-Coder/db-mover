@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { loadThirdPartyScript } from "@/lib/thirdPartyScripts";
 
 const FOOTNOTE_SCRIPT_ID = "footnote-widget-script";
 const FOOTNOTE_SCRIPT_SRC = "https://cdn.getfootnote.dev/v1/w.js";
@@ -22,7 +23,7 @@ export function FootnoteSlot({ placement, className }: IFootnoteSlotProps) {
     script.id = FOOTNOTE_SCRIPT_ID;
     script.src = FOOTNOTE_SCRIPT_SRC;
     script.async = true;
-    document.body.appendChild(script);
+    loadThirdPartyScript(script, document.body);
 
     return () => {
       script.remove();

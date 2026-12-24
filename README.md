@@ -188,6 +188,12 @@ docker build -t db-mover .
 docker run -p 3000:3000 db-mover
 ```
 
+If strangers can reach your server, set `BLOCK_PRIVATE_NETWORKS=true`. Without it, anyone who opens the app can point it at databases inside your network. It is off by default, because a private install usually needs to reach local databases.
+
+Each client can start 30 copies or exports every 10 minutes, and test or browse 120 times a minute. Behind a reverse proxy, set the `X-Real-IP` header to the visitor's address, or every visitor shares one limit.
+
+Exports are deleted within an hour of their download link expiring (2 hours by default). With R2, the access key needs permission to list and delete objects.
+
 ## Anonymous telemetry
 
 DB Mover collects anonymous product-usage telemetry that powers the public `/stats` dashboard, and it is on by default in every install, including self-hosted ones. There is no opt-out flag: the numbers are published openly, and they are only meaningful if they describe all usage rather than a self-selected sample.
