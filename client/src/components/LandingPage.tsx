@@ -5,6 +5,7 @@ import { Seo } from "@/components/Seo";
 import { TestimonialsSection } from "@/components/TestimonialsSection";
 import { FootnoteSlot } from "@/components/FootnoteSlot";
 import { openSupportWidget } from "@/components/SupportWidget";
+import { canLoadThirdPartyScripts } from "@/lib/thirdPartyScripts";
 import { DATABASE_BRANDS } from "@/lib/databaseBrands";
 import { useTheme } from "@/lib/theme";
 import {
@@ -82,12 +83,6 @@ export function LandingPage({ onStart }: ILandingPageProps) {
             >
               Docs
             </Link>
-            <Link
-              to="/stats"
-              className="text-sm font-medium text-[var(--landing-muted)] transition-colors hover:text-[var(--landing-text)]"
-            >
-              Stats
-            </Link>
             <a
               href={`https://github.com/${REPO}`}
               target="_blank"
@@ -124,18 +119,19 @@ export function LandingPage({ onStart }: ILandingPageProps) {
             <a href="#features" onClick={() => setMobileMenuOpen(false)} className="flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-[var(--landing-muted)] hover:bg-[var(--landing-card-soft)] hover:text-[var(--landing-text)]">Features</a>
             <a href="#how-it-works" onClick={() => setMobileMenuOpen(false)} className="flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-[var(--landing-muted)] hover:bg-[var(--landing-card-soft)] hover:text-[var(--landing-text)]">How it works</a>
             <Link to="/docs" onClick={() => setMobileMenuOpen(false)} className="flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-[var(--landing-muted)] hover:bg-[var(--landing-card-soft)] hover:text-[var(--landing-text)]">Docs</Link>
-            <Link to="/stats" onClick={() => setMobileMenuOpen(false)} className="flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-[var(--landing-muted)] hover:bg-[var(--landing-card-soft)] hover:text-[var(--landing-text)]">Stats</Link>
             <a href={`https://github.com/${REPO}`} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-[var(--landing-muted)] hover:bg-[var(--landing-card-soft)] hover:text-[var(--landing-text)]">GitHub</a>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                openSupportWidget();
-              }}
-              className="flex min-h-11 w-full items-center rounded-xl px-4 text-sm font-medium text-[var(--landing-accent)] hover:bg-[var(--landing-card-soft)]"
-            >
-              Support Project
-            </button>
+            {canLoadThirdPartyScripts() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  openSupportWidget();
+                }}
+                className="flex min-h-11 w-full items-center rounded-xl px-4 text-sm font-medium text-[var(--landing-accent)] hover:bg-[var(--landing-card-soft)]"
+              >
+                Support Project
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -386,12 +382,6 @@ export function LandingPage({ onStart }: ILandingPageProps) {
               >
                 Testimonials
               </a>
-              <Link
-                to="/stats"
-                className="text-sm font-medium text-[var(--landing-muted)] transition-colors hover:text-[var(--landing-text)]"
-              >
-                Stats
-              </Link>
               <a
                 href={`https://github.com/${REPO}`}
                 target="_blank"
@@ -413,7 +403,7 @@ export function LandingPage({ onStart }: ILandingPageProps) {
                 Privacy
               </Link>
               <Link
-                to="/stats#telemetry"
+                to="/privacy#telemetry"
                 className="text-sm font-medium text-[var(--landing-muted)] transition-colors hover:text-[var(--landing-text)]"
               >
                 Telemetry

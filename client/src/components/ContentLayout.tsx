@@ -62,12 +62,6 @@ export function ContentLayout({ children }: IContentLayoutProps) {
               Docs
             </Link>
             <Link
-              to="/stats"
-              className="transition-colors hover:text-[var(--landing-text)]"
-            >
-              Stats
-            </Link>
-            <Link
               to="/privacy"
               className="transition-colors hover:text-[var(--landing-text)]"
             >

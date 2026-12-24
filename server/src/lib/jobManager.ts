@@ -52,7 +52,7 @@ export const createJob = (
   dbType: string,
   context: IJobTelemetryContext = {},
 ): Job => {
-  const id = `job_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  const id = `job_${Date.now()}_${randomUUID()}`;
   const startedAt = new Date().toISOString();
   const job: Job = {
     id,

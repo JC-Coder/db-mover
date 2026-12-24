@@ -1,5 +1,9 @@
 import mysql from "mysql2/promise";
 import { addLog, updateJob } from "../../lib/jobManager";
+import { abandonConnection, connectToMysql } from "./connection";
+import { copyTableRows } from "./copyTable";
+
+const MAX_INSERT_BYTES = 1024 * 1024;
 
 const getDbName = (uri: string): string => {
   try {
@@ -105,6 +109,26 @@ const stripUnresolvableForeignKeys = (
   };
 };
 
+const connectToSource = async (uri: string): Promise<mysql.Connection> => {
+  const connection = await connectToMysql(uri);
+  // UTC on both sides keeps TIMESTAMP values stable. The write timeout covers a target that is
+  // slower than the source, which leaves the streamed result waiting.
+  await connection.query(
+    "SET SESSION sql_mode = '', time_zone = '+00:00', net_write_timeout = 3600"
+  );
+  return connection;
+};
+
+const connectToTarget = async (uri: string): Promise<mysql.Connection> => {
+  const connection = await connectToMysql(uri);
+  // Strict, so values are never silently truncated, but still accepting the zero dates and
+  // zero ids that a source may legitimately hold.
+  await connection.query(
+    "SET SESSION sql_mode = 'STRICT_ALL_TABLES,ALLOW_INVALID_DATES,NO_AUTO_VALUE_ON_ZERO', time_zone = '+00:00', foreign_key_checks = 0"
+  );
+  return connection;
+};
+
 export const runCopyMigration = async (
   jobId: string,
   sourceUri: string,
@@ -120,10 +144,9 @@ export const runCopyMigration = async (
 
     // Connect to source
     addLog(jobId, "Connecting to source database...");
-    sourceConnection = await mysql.createConnection(sourceUri);
+    sourceConnection = await connectToSource(sourceUri);
     addLog(jobId, "Connected to source.");
 
-    const sourceDbName = getDbName(sourceUri);
     const targetDbName = getDbName(targetUri);
 
     // Create target database if it doesn't exist
@@ -133,7 +156,7 @@ export const runCopyMigration = async (
       // Try connecting to target DB first to see if it already exists
       let targetExists = false;
       try {
-        const checkConnection = await mysql.createConnection(targetUri);
+        const checkConnection = await connectToMysql(targetUri);
         targetExists = true;
         addLog(jobId, `Target database ${targetDbName} already exists.`);
         await checkConnection.end();
@@ -149,7 +172,7 @@ export const runCopyMigration = async (
       if (!targetExists) {
         const adminUri = buildUriWithoutDb(targetUri);
         try {
-          const adminConnection = await mysql.createConnection(adminUri);
+          const adminConnection = await connectToMysql(adminUri);
           try {
             await createDatabaseIfNotExists(
               adminConnection,
@@ -178,34 +201,34 @@ export const runCopyMigration = async (
 
     // Connect to target
     addLog(jobId, "Connecting to target database...");
-    targetConnection = await mysql.createConnection(targetUri);
+    targetConnection = await connectToTarget(targetUri);
     addLog(jobId, "Connected to target.");
 
-    // Disable foreign key checks on target during migration
-    await targetConnection.query("SET FOREIGN_KEY_CHECKS = 0");
-
-    // Use the database
-    if (sourceDbName) {
-      await sourceConnection.query(`USE ${mysql.escapeId(sourceDbName)}`);
-    }
-    if (targetDbName) {
-      await targetConnection.query(`USE ${mysql.escapeId(targetDbName)}`);
-    }
+    const [packetRows] = await targetConnection.query<mysql.RowDataPacket[]>(
+      "SELECT @@max_allowed_packet AS bytes"
+    );
+    const maxInsertBytes = Math.min(MAX_INSERT_BYTES, Number(packetRows[0].bytes) / 2);
 
     // Get list of tables
     const [tables] = await sourceConnection.query<mysql.RowDataPacket[]>(
-      "SHOW TABLES"
+      "SHOW FULL TABLES"
     );
 
-    const tableKey = `Tables_in_${sourceDbName || "database"}`;
-    let tablesList = tables.map((row) => row[tableKey] as string);
+    // The name column is called Tables_in_<database>, so read the pair by position.
+    const entries = tables.map((row) => Object.values(row) as [string, string]);
+    const views = entries.filter(([, type]) => type === "VIEW").map(([name]) => name);
+    let tablesList = entries.filter(([, type]) => type !== "VIEW").map(([name]) => name);
+    if (views.length > 0) {
+      addLog(jobId, `Notice: Skipping views, which are not migrated: ${views.join(", ")}`);
+    }
+    const availableTables = tablesList.length;
 
     if (selectedObjects && selectedObjects.length > 0) {
       const selectedSet = new Set(selectedObjects);
       tablesList = tablesList.filter((t) => selectedSet.has(t));
       addLog(
         jobId,
-        `Selective migration enabled (${tablesList.length} of ${tables.length} tables selected)`
+        `Selective migration enabled (${tablesList.length} of ${availableTables} tables selected)`
       );
     }
 
@@ -229,9 +252,23 @@ export const runCopyMigration = async (
     );
 
     let totalRowsCopied = 0;
+    const [replaced] = await targetConnection.query<mysql.RowDataPacket[]>(
+      `SELECT TABLE_NAME AS name FROM information_schema.tables
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME IN (?)
+       ORDER BY TABLE_NAME`,
+      [tablesList]
+    );
+    if (replaced.length > 0) {
+      addLog(
+        jobId,
+        `Notice: Replacing tables that already exist in the target: ${replaced.map((row) => row.name).join(", ")}`
+      );
+    }
+
     const totalTables = tablesList.length;
     let tablesProcessed = 0;
     const migratedTableSet = new Set(tablesList);
+    const tableErrors: string[] = [];
 
     // Migrate each table
     for (const tableName of tablesList) {
@@ -263,58 +300,33 @@ export const runCopyMigration = async (
           );
         }
 
-        // Get column information for data copying
-        const [columns] = await sourceConnection.query<mysql.RowDataPacket[]>(
-          `DESCRIBE ${mysql.escapeId(tableName)}`
-        );
-        const columnNames = columns.map((col) => col.Field as string);
-
-        // Copy data in batches
-        const BATCH_SIZE = 1000;
-        let offset = 0;
-        let batchRows = 0;
-
-        while (true) {
-          const [rows] = await sourceConnection.query<mysql.RowDataPacket[]>(
-            `SELECT * FROM ${mysql.escapeId(tableName)} LIMIT ? OFFSET ?`,
-            [BATCH_SIZE, offset]
-          );
-
-          if (rows.length === 0) break;
-
-          // Build INSERT statement
-          const escapedTableName = mysql.escapeId(tableName);
-          const escapedColumns = columnNames
-            .map((col) => mysql.escapeId(col))
-            .join(", ");
-          const placeholders =
-            "(" + columnNames.map(() => "?").join(", ") + ")";
-          const valuesPlaceholders = rows.map(() => placeholders).join(", ");
-
-          const insertSQL = `INSERT INTO ${escapedTableName} (${escapedColumns}) VALUES ${valuesPlaceholders}`;
-
-          // Flatten values array
-          const values = rows.flatMap((row) =>
-            columnNames.map((col) => row[col])
-          );
-
-          await targetConnection.query(insertSQL, values);
-
-          batchRows += rows.length;
-          totalRowsCopied += rows.length;
-          offset += BATCH_SIZE;
-
+        const reportRows = (tableRows: number) =>
           updateJob(jobId, {
             stats: {
               tables: tablesProcessed,
-              documents: totalRowsCopied,
+              documents: totalRowsCopied + tableRows,
             },
           });
 
-          if (rows.length < BATCH_SIZE) break;
+        let copiedRows: number;
+        try {
+          copiedRows = await copyTableRows(
+            sourceConnection,
+            targetConnection,
+            tableName,
+            maxInsertBytes,
+            reportRows
+          );
+        } catch (error) {
+          // The abandoned result set leaves the source connection unusable for the next table.
+          abandonConnection(sourceConnection);
+          sourceConnection = await connectToSource(sourceUri);
+          throw error;
         }
+        totalRowsCopied += copiedRows;
+        reportRows(0);
 
-        addLog(jobId, `Copied ${batchRows} rows from table: ${tableName}`);
+        addLog(jobId, `Copied ${copiedRows} rows from table: ${tableName}`);
 
         tablesProcessed++;
         const progress = (tablesProcessed / totalTables) * 100;
@@ -331,8 +343,15 @@ export const runCopyMigration = async (
         const errorMessage =
           error instanceof Error ? error.message : String(error);
         addLog(jobId, `Error processing table ${tableName}: ${errorMessage}`);
+        tableErrors.push(`${tableName}: ${errorMessage}`);
         // Continue with next table
       }
+    }
+
+    if (tableErrors.length > 0) {
+      throw new Error(
+        `MySQL migration completed with ${tableErrors.length} table errors: ${tableErrors.join(" | ")}`
+      );
     }
 
     addLog(jobId, "Migration completed successfully!");
@@ -351,9 +370,6 @@ export const runCopyMigration = async (
       }
     }
     if (targetConnection) {
-      try {
-        await targetConnection.query("SET FOREIGN_KEY_CHECKS = 1");
-      } catch { }
       try {
         await targetConnection.end();
       } catch (e) {

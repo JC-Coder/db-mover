@@ -6,7 +6,7 @@ import { Readable } from "stream";
 import { randomUUID } from "crypto";
 import { Hono } from "hono";
 import {
-  cleanupExpiredLocalExports,
+  cleanupExpiredExports,
   getLocalFilePath,
   uploadStreamToStorage,
 } from "./lib/storage";
@@ -21,7 +21,10 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { stream, streamSSE } from "hono/streaming";
 import { config } from "./lib/config";
-import { createJob, getJob, Job, addLog, updateJob } from "./lib/jobManager";
+import { createJob, getJob, addLog, updateJob } from "./lib/jobManager";
+import { PRIVATE_ADDRESS_MESSAGE, withPublicNetworkOnly } from "./lib/privateNetwork";
+import { createRateLimiter, rateLimit } from "./lib/rateLimit";
+import { watchJob } from "./lib/watchJob";
 import {
   classifyTelemetryError,
   posthog,
@@ -36,6 +39,7 @@ import {
   listBrowserObjects,
   previewBrowserObject,
 } from "./services/browser";
+import { findReplacedTables } from "./services/replacedTables";
 import {
   getTestimonials,
   addTestimonial,
@@ -58,6 +62,30 @@ app.use(
     allowHeaders: ["Content-Type", "X-DB-Mover-Visitor", "X-DB-Mover-Session"],
     maxAge: 86400,
   }),
+);
+
+const JOB_LIMIT = 30;
+const JOB_WINDOW_MS = 10 * 60 * 1000;
+const CONNECTION_LIMIT = 120;
+const CONNECTION_WINDOW_MS = 60 * 1000;
+
+const JOB_ROUTES = ["/api/migrate/start", "/api/download"];
+const CONNECTION_ROUTES = [
+  "/api/migrate/verify",
+  "/api/migrate/replaced-tables",
+  "/api/browser/schema",
+  "/api/browser/preview",
+];
+
+app.on("POST", JOB_ROUTES, rateLimit(JOB_LIMIT, JOB_WINDOW_MS));
+app.on("POST", CONNECTION_ROUTES, rateLimit(CONNECTION_LIMIT, CONNECTION_WINDOW_MS));
+
+// Self-hosted installs move local databases all the time. On the hosted app the same request
+// would let a visitor reach the machines behind it.
+app.on("POST", [...JOB_ROUTES, ...CONNECTION_ROUTES], (c, next) =>
+  config.blockPrivateNetworks ?? resolveDeployment(c.req.header("host")) === "hosted"
+    ? withPublicNetworkOnly(next)
+    : next(),
 );
 
 // API Routes
@@ -97,6 +125,8 @@ const getSafeOperationError = (error: unknown): string => {
       return "The requested database was not found.";
     case "invalid_uri":
       return "The database connection string is invalid.";
+    case "private_address":
+      return PRIVATE_ADDRESS_MESSAGE;
     case "aborted":
       return "The database operation was cancelled.";
     case "unsupported_operation":
@@ -159,6 +189,7 @@ const RELAYABLE_ERROR_CODES = new Set([
   "database_not_found",
   "invalid_uri",
   "network_unreachable",
+  "private_address",
   "aborted",
   "unsupported_operation",
   "unknown_error",
@@ -177,49 +208,8 @@ const TELEMETRY_RATE_WINDOW_MS = 60 * 1000;
 const TESTIMONIAL_RATE_LIMIT = 5;
 const TESTIMONIAL_RATE_WINDOW_MS = 10 * 60 * 1000;
 
-type RateBucket = { count: number; resetAt: number };
-
-const telemetryRateBuckets = new Map<string, RateBucket>();
-const testimonialRateBuckets = new Map<string, RateBucket>();
-
-const isRateLimited = (
-  buckets: Map<string, RateBucket>,
-  key: string,
-  limit: number,
-  windowMs: number,
-): boolean => {
-  const now = Date.now();
-  const bucket = buckets.get(key);
-
-  if (!bucket || bucket.resetAt <= now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    // Opportunistic sweep so the map cannot grow without bound.
-    if (buckets.size > 10_000) {
-      for (const [bucketKey, value] of buckets) {
-        if (value.resetAt <= now) buckets.delete(bucketKey);
-      }
-    }
-    return false;
-  }
-
-  bucket.count += 1;
-  return bucket.count > limit;
-};
-
-// x-forwarded-for is client-appendable, so trust x-real-ip (set solely by the reverse proxy) first;
-// when only XFF is present, trust its last hop (the proxy's own append) rather than the spoofable first one.
-const getClientKey = (c: { req: { header: (name: string) => string | undefined } }): string => {
-  const realIp = c.req.header("x-real-ip");
-  if (realIp) return realIp.trim();
-
-  const forwarded = c.req.header("x-forwarded-for");
-  if (forwarded) {
-    const hops = forwarded.split(",").map((hop) => hop.trim()).filter(Boolean);
-    if (hops.length > 0) return hops[hops.length - 1];
-  }
-
-  return "unknown";
-};
+const isTelemetryRateLimited = createRateLimiter(TELEMETRY_RATE_LIMIT, TELEMETRY_RATE_WINDOW_MS);
+const isTestimonialRateLimited = createRateLimiter(TESTIMONIAL_RATE_LIMIT, TESTIMONIAL_RATE_WINDOW_MS);
 
 /**
  * A browser cannot forge its own Origin, so that is the authority on where the sender runs.
@@ -273,7 +263,7 @@ const sanitizeRelayedProperties = (input: unknown): Record<string, unknown> => {
 };
 
 app.post("/api/telemetry/event", async (c) => {
-  if (isRateLimited(telemetryRateBuckets, getClientKey(c), TELEMETRY_RATE_LIMIT, TELEMETRY_RATE_WINDOW_MS)) {
+  if (isTelemetryRateLimited(c)) {
     return c.json({ accepted: false, error: "Rate limit exceeded" }, 429);
   }
 
@@ -554,7 +544,7 @@ app.get("/api/testimonials", async (c) => {
 
 // Submits a new user testimonial with bot protection and input validation.
 app.post("/api/testimonials", async (c) => {
-  if (isRateLimited(testimonialRateBuckets, getClientKey(c), TESTIMONIAL_RATE_LIMIT, TESTIMONIAL_RATE_WINDOW_MS)) {
+  if (isTestimonialRateLimited(c)) {
     return c.json({ success: false, message: "Too many submissions. Please try again later." }, 429);
   }
 
@@ -694,6 +684,9 @@ app.post("/api/browser/schema", async (c) => {
     if (error instanceof BrowserServiceError) {
       return c.json({ error: message }, error.status);
     }
+    if (classifyTelemetryError(error) === "private_address") {
+      return c.json({ error: PRIVATE_ADDRESS_MESSAGE }, 400);
+    }
 
     console.error("Browser schema error:", error);
     return c.json({ error: "Failed to load database schema" }, 500);
@@ -710,9 +703,24 @@ app.post("/api/browser/preview", async (c) => {
     if (error instanceof BrowserServiceError) {
       return c.json({ error: message }, error.status);
     }
+    if (classifyTelemetryError(error) === "private_address") {
+      return c.json({ error: PRIVATE_ADDRESS_MESSAGE }, 400);
+    }
 
     console.error("Browser preview error:", error);
     return c.json({ error: "Failed to preview database object" }, 500);
+  }
+});
+
+app.post("/api/migrate/replaced-tables", async (c) => {
+  try {
+    return c.json({ tables: await findReplacedTables(await c.req.json()) });
+  } catch (error) {
+    if (error instanceof BrowserServiceError) {
+      return c.json({ error: error.message }, error.status);
+    }
+    console.error("Replaced tables check failed:", classifyTelemetryError(error));
+    return c.json({ error: "Could not check the target for existing tables" }, 500);
   }
 });
 
@@ -770,47 +778,10 @@ app.get("/api/migrate/:jobId/status", async (c) => {
     return c.json({ error: "Job not found" }, 404);
   }
 
-  const serializeJob = (j: Job) =>
-    JSON.stringify({
-      status: j.status,
-      progress: j.progress,
-      logs: j.logs,
-      stats: j.stats,
-      dbType: j.dbType,
-      type: j.type,
-      selectedObjects: j.selectedObjects,
-      downloadUrl: j.downloadUrl,
-      downloadExpiry: j.downloadExpiry,
-      fileSizeBytes: j.fileSizeBytes,
-      error: j.error,
-    });
-
   return streamSSE(c, async (stream) => {
-    await stream.writeSSE({
-      data: serializeJob(job),
-    });
-
-    const onUpdate = (updatedJob: Job) => {
-      stream.writeSSE({
-        data: serializeJob(updatedJob),
-      });
-    };
-
-    job.emitter.on("update", onUpdate);
-
-    stream.onAbort(() => {
-      job.emitter.off("update", onUpdate);
-    });
-
-    while (true) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      if (job.status === "completed" || job.status === "failed") {
-        await stream.writeSSE({
-          data: serializeJob(job),
-        });
-        break;
-      }
-    }
+    const closed = new AbortController();
+    stream.onAbort(() => closed.abort());
+    for await (const data of watchJob(job, closed.signal)) await stream.writeSSE({ data });
   });
 });
 
@@ -999,6 +970,8 @@ const startServer = () => {
   console.log(`Server is running on port ${port}`);
 };
 
+const EXPORT_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+
 let shuttingDown = false;
 
 /** PostHog batches events; without an explicit flush every deploy drops the pending queue. */
@@ -1026,12 +999,8 @@ process.on("SIGTERM", () => void shutdown());
 process.on("SIGINT", () => void shutdown());
 
 try {
-  void cleanupExpiredLocalExports().catch((error) => {
-    console.warn(
-      "Failed to clean expired local exports:",
-      error instanceof Error ? error.message : String(error),
-    );
-  });
+  void cleanupExpiredExports();
+  setInterval(cleanupExpiredExports, EXPORT_CLEANUP_INTERVAL_MS).unref();
   startServer();
 } catch (error) {
   console.error("Server startup failed:", error instanceof Error ? error.message : String(error));

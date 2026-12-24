@@ -1,5 +1,8 @@
 import { Client } from "pg";
 import { addLog, updateJob } from "../../lib/jobManager";
+import { connectToPostgres, createPostgresClient, quoteIdentifier } from "./connection";
+import { copyTableRows } from "./copyTable";
+import { readRowSecurity } from "./rowSecurity";
 
 const getDbName = (uri: string): string => {
   try {
@@ -59,23 +62,22 @@ const createDatabaseIfNotExists = async (
   }
 };
 
-const quoteIdentifier = (value: string): string =>
-  `"${value.replace(/"/g, '""')}"`;
-
 const extractSequenceRegclass = (columnDefault: string): string | null => {
   const match = columnDefault.match(/nextval\('([^']+)'::regclass\)/);
   return match ? match[1] : null;
 };
 
-const ensureSequenceExists = async (
-  sourceClient: Client,
-  targetClient: Client,
-  sequenceRegclass: string,
-  jobId: string,
-  migratedSequences: Set<string>,
-  sequenceStates: Map<string, { lastValue: unknown; isCalled: boolean }>
-): Promise<void> => {
-  const sequenceDetails = await sourceClient.query(
+interface ISequence {
+  identifier: string;
+  schemaName: string;
+  options: string;
+}
+
+const readSequence = async (
+  client: Client,
+  sequenceRegclass: string
+): Promise<ISequence | null> => {
+  const result = await client.query(
     `
       SELECT
         n.nspname AS schema_name,
@@ -93,50 +95,201 @@ const ensureSequenceExists = async (
     `,
     [sequenceRegclass]
   );
+  if (result.rows.length === 0) return null;
 
-  if (sequenceDetails.rows.length === 0) {
+  const row = result.rows[0];
+  return {
+    identifier: `${quoteIdentifier(row.schema_name)}.${quoteIdentifier(row.sequence_name)}`,
+    schemaName: row.schema_name,
+    options: [
+      `INCREMENT BY ${row.increment_by}`,
+      `MINVALUE ${row.min_value}`,
+      `MAXVALUE ${row.max_value}`,
+      `START WITH ${row.start_value}`,
+      `CACHE ${row.cache_size}`,
+      row.cycle ? "CYCLE" : "NO CYCLE",
+    ].join(" "),
+  };
+};
+
+interface ISequenceState {
+  lastValue: unknown;
+  isCalled: boolean;
+}
+
+const readSequenceState = async (
+  client: Client,
+  sequenceIdentifier: string
+): Promise<ISequenceState> => {
+  const result = await client.query(
+    `SELECT last_value, is_called FROM ${sequenceIdentifier}`
+  );
+  return {
+    lastValue: result.rows[0].last_value,
+    isCalled: Boolean(result.rows[0].is_called),
+  };
+};
+
+const findOwnedSequence = async (
+  client: Client,
+  tableRef: string,
+  columnName: string
+): Promise<string | null> => {
+  const result = await client.query(
+    "SELECT pg_get_serial_sequence($1, $2) AS sequence",
+    [tableRef, columnName]
+  );
+  return result.rows[0].sequence;
+};
+
+const ensureSequenceExists = async (
+  sourceClient: Client,
+  targetClient: Client,
+  sequenceRegclass: string,
+  jobId: string,
+  migratedSequences: Set<string>
+): Promise<void> => {
+  const sequence = await readSequence(sourceClient, sequenceRegclass);
+  if (!sequence) {
     addLog(
       jobId,
       `Warning: could not find sequence metadata for ${sequenceRegclass}`
     );
     return;
   }
+  if (migratedSequences.has(sequence.identifier)) return;
 
-  const sequence = sequenceDetails.rows[0];
-  const schemaName = sequence.schema_name as string;
-  const sequenceName = sequence.sequence_name as string;
-  const qualifiedIdentifier = `${quoteIdentifier(schemaName)}.${quoteIdentifier(sequenceName)}`;
+  await targetClient.query(
+    `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(sequence.schemaName)}`
+  );
+  await targetClient.query(
+    `CREATE SEQUENCE IF NOT EXISTS ${sequence.identifier} ${sequence.options}`
+  );
+  addLog(jobId, `Ensured sequence exists: ${sequence.identifier}`);
+  migratedSequences.add(sequence.identifier);
+};
 
-  if (!migratedSequences.has(qualifiedIdentifier)) {
-    await targetClient.query(
-      `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schemaName)}`
+const connectToSource = async (uri: string): Promise<Client> => {
+  const client = await connectToPostgres(uri);
+  try {
+    // Same session settings as pg_dump: full float precision on old servers, and no
+    // role-level timeout cutting off a long table read.
+    await client.query("SET extra_float_digits = 3");
+    await client.query("SET statement_timeout = 0");
+    // Also like pg_dump: fail when policies hide rows from this user, instead of copying the rest.
+    await client.query("SET row_security = off");
+
+    // format_type and friends omit the schema of anything on the search_path. public
+    // must come first so a same-named object in another schema cannot shadow it.
+    const schemas = await client.query(`
+      SELECT nspname FROM pg_namespace
+      WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+        AND nspname !~ '^pg_(toast|temp)'
+      ORDER BY nspname
+    `);
+    const searchPath = ["public", ...schemas.rows.map((row) => row.nspname as string)];
+    await client.query(
+      `SET search_path TO ${searchPath.map(quoteIdentifier).join(", ")}`
     );
+  } catch (error) {
+    console.warn("Could not apply source session settings:", error);
+  }
+  return client;
+};
 
-    await targetClient.query(
-      `
-        CREATE SEQUENCE IF NOT EXISTS ${qualifiedIdentifier}
-        INCREMENT BY ${String(sequence.increment_by)}
-        MINVALUE ${String(sequence.min_value)}
-        MAXVALUE ${String(sequence.max_value)}
-        START WITH ${String(sequence.start_value)}
-        CACHE ${String(sequence.cache_size)}
-        ${sequence.cycle ? "CYCLE" : "NO CYCLE"}
-      `
-    );
+const closeQuietly = async (client: Client | null): Promise<void> => {
+  try {
+    await client?.end();
+  } catch (error) {
+    console.error("Error closing PostgreSQL client:", error);
+  }
+};
 
-    addLog(jobId, `Ensured sequence exists: ${qualifiedIdentifier}`);
-    migratedSequences.add(qualifiedIdentifier);
+/** Extensions that provide a type, function or operator class used by the given tables. */
+const findRequiredExtensions = async (
+  client: Client,
+  tables: string[]
+): Promise<string[]> => {
+  const result = await client.query(
+    `
+      WITH tables AS (
+        SELECT c.oid
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname::text = ANY($1::text[])
+      ),
+      owned AS (
+        SELECT 'pg_class'::regclass::oid AS classid, indexrelid AS objid
+        FROM pg_index WHERE indrelid IN (SELECT oid FROM tables)
+        UNION ALL
+        SELECT 'pg_attrdef'::regclass::oid, oid
+        FROM pg_attrdef WHERE adrelid IN (SELECT oid FROM tables)
+        UNION ALL
+        SELECT 'pg_constraint'::regclass::oid, oid
+        FROM pg_constraint WHERE conrelid IN (SELECT oid FROM tables)
+      ),
+      used AS (
+        SELECT d.refclassid AS classid, d.refobjid AS objid
+        FROM owned
+        JOIN pg_depend d ON d.classid = owned.classid AND d.objid = owned.objid
+        UNION
+        SELECT 'pg_type'::regclass::oid, unnest(ARRAY[t.oid, t.typelem])
+        FROM pg_attribute a
+        JOIN pg_type t ON t.oid = a.atttypid
+        WHERE a.attrelid IN (SELECT oid FROM tables)
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+      )
+      SELECT DISTINCT e.extname::text AS name
+      FROM used
+      JOIN pg_depend m
+        ON m.classid = used.classid
+        AND m.objid = used.objid
+        AND m.refclassid = 'pg_extension'::regclass
+        AND m.deptype = 'e'
+      JOIN pg_extension e ON e.oid = m.refobjid
+      ORDER BY name
+    `,
+    [tables]
+  );
+  return result.rows.map((row) => row.name);
+};
 
-    const stateResult = await sourceClient.query(
-      `SELECT last_value, is_called FROM ${qualifiedIdentifier}`
-    );
-
-    if (stateResult.rows.length > 0) {
-      sequenceStates.set(qualifiedIdentifier, {
-        lastValue: stateResult.rows[0].last_value,
-        isCalled: Boolean(stateResult.rows[0].is_called),
-      });
+const ensureExtensions = async (
+  targetClient: Client,
+  extensions: string[],
+  jobId: string
+): Promise<void> => {
+  for (const extension of extensions) {
+    try {
+      await targetClient.query(
+        `CREATE EXTENSION IF NOT EXISTS ${quoteIdentifier(extension)} CASCADE`
+      );
+      addLog(jobId, `Extension ready: ${extension}`);
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      addLog(
+        jobId,
+        `Warning: could not enable extension ${extension} on the target: ${errorMessage}`
+      );
     }
+  }
+
+  // Some providers keep extensions outside public (Supabase uses "extensions").
+  const schemas = await targetClient.query(
+    `
+      SELECT DISTINCT n.nspname::text AS name
+      FROM pg_extension e
+      JOIN pg_namespace n ON n.oid = e.extnamespace
+      WHERE e.extname::text = ANY($1::text[]) AND n.nspname NOT IN ('public', 'pg_catalog')
+    `,
+    [extensions]
+  );
+  if (schemas.rows.length > 0) {
+    const searchPath = ["public", ...schemas.rows.map((row) => row.name as string)];
+    await targetClient.query(
+      `SET search_path TO ${searchPath.map(quoteIdentifier).join(", ")}`
+    );
   }
 };
 
@@ -155,28 +308,10 @@ export const runCopyMigration = async (
 
     // Connect to source
     addLog(jobId, "Connecting to source database...");
-    sourceClient = new Client({ connectionString: sourceUri });
-    await sourceClient.connect();
+    sourceClient = await connectToSource(sourceUri);
     addLog(jobId, "Connected to source.");
 
-    const sourceDbName = getDbName(sourceUri);
     const targetDbName = getDbName(targetUri);
-
-    // Set search_path to include all schemas to help format_type omit schema prefixes
-    try {
-      const schemasResult = await sourceClient.query(`
-        SELECT nspname FROM pg_namespace 
-        WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-      `);
-      const schemas = schemasResult.rows.map((r) => `"${r.nspname}"`);
-      if (schemas.length > 0) {
-        await sourceClient.query(
-          `SET search_path TO ${schemas.join(", ")}, public`
-        );
-      }
-    } catch (e) {
-      console.warn("Could not set search_path on source:", e);
-    }
 
     // Create target database if it doesn't exist
     if (targetDbName) {
@@ -184,7 +319,7 @@ export const runCopyMigration = async (
 
       // Try connecting to target DB first to see if it already exists
       let targetExists = false;
-      const checkClient = new Client({ connectionString: targetUri });
+      const checkClient = createPostgresClient(targetUri);
       try {
         await checkClient.connect();
         targetExists = true;
@@ -218,7 +353,7 @@ export const runCopyMigration = async (
 
         for (const db of defaultDbs) {
           const adminUri = buildUriWithoutDb(targetUri, db);
-          const adminClient = new Client({ connectionString: adminUri });
+          const adminClient = createPostgresClient(adminUri);
           try {
             addLog(
               jobId,
@@ -252,8 +387,7 @@ export const runCopyMigration = async (
 
     // Connect to target
     addLog(jobId, "Connecting to target database...");
-    targetClient = new Client({ connectionString: targetUri });
-    await targetClient.connect();
+    targetClient = await connectToPostgres(targetUri);
 
     // Only public is migrated, and pg_get_constraintdef renders references unqualified
     // whenever the source search_path covers their schema. Pinning the target's
@@ -264,6 +398,11 @@ export const runCopyMigration = async (
     } catch (e) {
       console.warn("Could not set search_path on target:", e);
     }
+    try {
+      await targetClient.query("SET statement_timeout = 0");
+    } catch (e) {
+      console.warn("Could not disable statement_timeout on target:", e);
+    }
     addLog(jobId, "Connected to target.");
 
     // Migrate custom types (ENUMs) before creating tables
@@ -271,7 +410,7 @@ export const runCopyMigration = async (
     const customTypesResult = await sourceClient.query(`
       SELECT 
         t.typname as type_name,
-        array_agg(e.enumlabel ORDER BY e.enumsortorder) as enum_values
+        array_agg(e.enumlabel::text ORDER BY e.enumsortorder) as enum_values
       FROM pg_type t
       JOIN pg_enum e ON t.oid = e.enumtypid
       JOIN pg_namespace n ON n.oid = t.typnamespace
@@ -287,32 +426,7 @@ export const runCopyMigration = async (
 
       for (const typeRow of customTypesResult.rows) {
         const typeName = typeRow.type_name;
-        // Postgres array_agg returns an actual array in pg-node, but let's be safe
-        let enumValues = typeRow.enum_values;
-
-        if (!Array.isArray(enumValues)) {
-          if (typeof enumValues === "string") {
-            // Handle cases where it might be a string representation of an array like {val1,val2}
-            try {
-              enumValues = enumValues
-                .replace(/[{}]/g, "")
-                .split(",")
-                .map((v) => v.trim().replace(/^"(.*)"$/, "$1"));
-            } catch (e) {
-              addLog(
-                jobId,
-                `Warning: Could not parse enum values for ${typeName}`
-              );
-              continue;
-            }
-          } else {
-            addLog(
-              jobId,
-              `Warning: enum_values is not an array for ${typeName}`
-            );
-            continue;
-          }
-        }
+        const enumValues = typeRow.enum_values as string[];
 
         try {
           // Check if type already exists in target (in any non-system schema)
@@ -327,7 +441,7 @@ export const runCopyMigration = async (
             addLog(jobId, `Creating custom type: ${typeName}`);
             // Create ENUM type - always quote the type name for consistency
             const enumValuesStr = enumValues
-              .map((val: unknown) => `'${String(val).replace(/'/g, "''")}'`)
+              .map((val) => `'${val.replace(/'/g, "''")}'`)
               .join(", ");
             await targetClient.query(
               `CREATE TYPE "${typeName}" AS ENUM (${enumValuesStr})`
@@ -394,6 +508,54 @@ export const runCopyMigration = async (
       `Found ${tables.length} tables to migrate: ${tables.join(", ")}`
     );
 
+    const replaced = await targetClient.query(
+      `
+        SELECT table_name::text AS name
+        FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name::text = ANY($1::text[])
+        ORDER BY table_name
+      `,
+      [tables]
+    );
+    if (replaced.rows.length > 0) {
+      addLog(
+        jobId,
+        `Notice: Replacing tables that already exist in the target: ${replaced.rows
+          .map((row) => row.name)
+          .join(", ")}`
+      );
+    }
+
+    const partitioned = await sourceClient.query(
+      `
+        SELECT c.relname::text AS name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'p' AND c.relname::text = ANY($1::text[])
+        ORDER BY name
+      `,
+      [tables]
+    );
+    if (partitioned.rows.length > 0) {
+      addLog(
+        jobId,
+        `Warning: partitioning is not carried over for ${partitioned.rows
+          .map((row) => row.name)
+          .join(", ")}. The parent and each partition become separate regular tables, so their rows are stored twice.`
+      );
+    }
+
+    const extensions = await findRequiredExtensions(sourceClient, tables);
+    if (extensions.length > 0) {
+      await ensureExtensions(targetClient, extensions, jobId);
+    }
+
+    const rowSecurity = await readRowSecurity(sourceClient, tables);
+
+    const versionResult = await sourceClient.query("SHOW server_version_num");
+    const generatedType =
+      Number(versionResult.rows[0].server_version_num) >= 120000 ? "a.attgenerated" : "''";
+
     let totalRowsCopied = 0;
     const totalTables = tables.length;
     let tablesProcessed = 0;
@@ -412,10 +574,7 @@ export const runCopyMigration = async (
       preserved?: boolean;
     }> = [];
     const migratedSequences = new Set<string>();
-    const sequenceStates = new Map<
-      string,
-      { lastValue: unknown; isCalled: boolean }
-    >();
+    const sequenceStates = new Map<string, ISequenceState>();
 
     // Each table is recreated with DROP ... CASCADE, which also drops foreign keys
     // owned by target tables outside this migration. Capture them up front so they
@@ -466,7 +625,7 @@ export const runCopyMigration = async (
 
       try {
         // Get column information using pg_catalog for better accuracy with custom types
-        const tableRegclass = `"${tableName.replace(/"/g, '""')}"`;
+        const tableRef = `public.${quoteIdentifier(tableName)}`;
         const columnInfo = await sourceClient.query(
           `
           SELECT 
@@ -475,6 +634,7 @@ export const runCopyMigration = async (
             a.attnotnull AS is_not_null,
             pg_get_expr(d.adbin, d.adrelid) AS column_default,
             a.attidentity AS identity_type,
+            ${generatedType} AS generated_type,
             t.typname AS udt_name,
             n.nspname AS udt_schema
           FROM pg_attribute a
@@ -486,7 +646,7 @@ export const runCopyMigration = async (
           AND NOT a.attisdropped
           ORDER BY a.attnum
         `,
-          [tableRegclass]
+          [tableRef]
         );
 
         const constraintsInfo = await sourceClient.query(
@@ -503,16 +663,22 @@ export const runCopyMigration = async (
           WHERE con.conrelid = $1::regclass
           ORDER BY con.conname
         `,
-          [tableRegclass]
+          [tableRef]
         );
 
         // Drop table if exists on target (for clean migration)
-        await targetClient.query(`DROP TABLE IF EXISTS "${tableName}" CASCADE`);
+        await targetClient.query(`DROP TABLE IF EXISTS ${tableRef} CASCADE`);
 
+        const identityOptions = new Map<string, string>();
         for (const col of columnInfo.rows) {
           const columnDefault = col.column_default as string | null;
-          const identityType = col.identity_type as string;
-          if (!columnDefault || identityType) {
+          if (col.identity_type) {
+            const owned = await findOwnedSequence(sourceClient, tableRef, col.column_name);
+            const sequence = owned && (await readSequence(sourceClient, owned));
+            if (sequence) identityOptions.set(col.column_name, sequence.options);
+            continue;
+          }
+          if (!columnDefault || col.generated_type) {
             continue;
           }
 
@@ -523,8 +689,7 @@ export const runCopyMigration = async (
               targetClient,
               sequenceRegclass,
               jobId,
-              migratedSequences,
-              sequenceStates
+              migratedSequences
             );
           }
         }
@@ -560,112 +725,84 @@ export const runCopyMigration = async (
             }
           }
 
-          let colDef = `"${columnName}" ${typeDef}`;
+          let colDef = `${quoteIdentifier(columnName)} ${typeDef}`;
 
-          if (identityType === "a") {
-            colDef += " GENERATED ALWAYS AS IDENTITY";
-          } else if (identityType === "d") {
-            colDef += " GENERATED BY DEFAULT AS IDENTITY";
+          if (identityType) {
+            const mode = identityType === "a" ? "ALWAYS" : "BY DEFAULT";
+            const options = identityOptions.get(columnName);
+            colDef += ` GENERATED ${mode} AS IDENTITY${options ? ` (${options})` : ""}`;
+          } else if (col.generated_type) {
+            const storage = col.generated_type === "v" ? "VIRTUAL" : "STORED";
+            colDef += ` GENERATED ALWAYS AS (${columnDefault}) ${storage}`;
           }
 
           if (isNotNull) {
             colDef += " NOT NULL";
           }
 
-          if (columnDefault && !identityType) {
+          if (columnDefault && !identityType && !col.generated_type) {
             colDef += ` DEFAULT ${columnDefault}`;
           }
 
           return colDef;
         });
 
-        const createTableSQL = `CREATE TABLE "${tableName}" (${columns.join(
+        const createTableSQL = `CREATE TABLE ${tableRef} (${columns.join(
           ", "
         )});`;
 
         await targetClient.query(createTableSQL);
+        if (rowSecurity.enabled.has(tableName)) {
+          // Before any rows arrive, so a job that stops halfway never leaves them readable.
+          await targetClient.query(`ALTER TABLE ${tableRef} ENABLE ROW LEVEL SECURITY`);
+        }
         addLog(jobId, `Created table structure: ${tableName}`);
 
-        // Copy data in batches
-        const BATCH_SIZE = 1000;
-        let offset = 0;
-        let batchRows = 0;
-        const jsonTypes = new Set(["json", "jsonb", "json[]", "jsonb[]"]);
-        const selectColumns = columnInfo.rows
-          .map((col) => {
-            const columnName = quoteIdentifier(col.column_name as string);
-            const fullType = col.full_type as string;
-
-            // Preserve JSON text so pg does not reinterpret arrays or scalar JSON values as other parameter types.
-            return jsonTypes.has(fullType)
-              ? `${columnName}::text AS ${columnName}`
-              : columnName;
-          })
+        const columnList = columnInfo.rows
+          .filter((col) => !col.generated_type)
+          .map((col) => quoteIdentifier(col.column_name as string))
           .join(", ");
 
-        while (true) {
-          const rows = await sourceClient.query(
-            `SELECT ${selectColumns} FROM "${tableName}" LIMIT $1 OFFSET $2`,
-            [BATCH_SIZE, offset]
-          );
-
-          if (rows.rows.length === 0) break;
-
-          // Build INSERT statement
-          const columnNames = columnInfo.rows
-            .map((col) => `"${col.column_name}"`)
-            .join(", ");
-
-          // Insert rows one by one or in smaller batches to avoid parameter limit issues
-          // PostgreSQL has a limit of 65535 parameters, so we'll insert in smaller batches
-          const INSERT_BATCH = 100;
-
-          for (
-            let batchStart = 0;
-            batchStart < rows.rows.length;
-            batchStart += INSERT_BATCH
-          ) {
-            const batchEnd = Math.min(
-              batchStart + INSERT_BATCH,
-              rows.rows.length
-            );
-            const batch = rows.rows.slice(batchStart, batchEnd);
-
-            const values: unknown[] = [];
-            const placeholders: string[] = [];
-            let paramIndex = 1;
-
-            for (const row of batch) {
-              const rowValues = columnInfo.rows.map(
-                (col) => row[col.column_name]
-              );
-              values.push(...rowValues);
-              const ph =
-                "(" + rowValues.map(() => `$${paramIndex++}`).join(", ") + ")";
-              placeholders.push(ph);
-            }
-
-            const insertSQL = `INSERT INTO "${tableName}" (${columnNames}) VALUES ${placeholders.join(
-              ", "
-            )}`;
-            await targetClient.query(insertSQL, values);
-          }
-
-          batchRows += rows.rows.length;
-          totalRowsCopied += rows.rows.length;
-          offset += BATCH_SIZE;
-
+        const reportRows = (tableRows: number) =>
           updateJob(jobId, {
             stats: {
               tables: tablesProcessed,
-              documents: totalRowsCopied,
+              documents: totalRowsCopied + tableRows,
             },
           });
 
-          if (rows.rows.length < BATCH_SIZE) break;
+        let copiedRows = 0;
+        if (columnList) {
+          try {
+            copiedRows = await copyTableRows(
+              sourceClient,
+              targetClient,
+              tableRef,
+              columnList,
+              reportRows
+            );
+          } catch (error) {
+            // The abandoned COPY leaves the source connection unusable for the next table.
+            await closeQuietly(sourceClient);
+            sourceClient = await connectToSource(sourceUri);
+            throw error;
+          }
         }
+        totalRowsCopied += copiedRows;
+        reportRows(0);
 
-        addLog(jobId, `Copied ${batchRows} rows from table: ${tableName}`);
+        addLog(jobId, `Copied ${copiedRows} rows from table: ${tableName}`);
+
+        for (const columnName of identityOptions.keys()) {
+          const sourceSequence = await findOwnedSequence(sourceClient, tableRef, columnName);
+          const targetSequence = await findOwnedSequence(targetClient, tableRef, columnName);
+          if (sourceSequence && targetSequence) {
+            sequenceStates.set(
+              targetSequence,
+              await readSequenceState(sourceClient, sourceSequence)
+            );
+          }
+        }
 
         // Apply non-foreign-key constraints on the table.
         for (const constraint of constraintsInfo.rows) {
@@ -696,7 +833,7 @@ export const runCopyMigration = async (
           }
 
           await targetClient.query(
-            `ALTER TABLE "${tableName}" ADD CONSTRAINT ${escapedConstraintName} ${constraintDef}`
+            `ALTER TABLE ${tableRef} ADD CONSTRAINT ${escapedConstraintName} ${constraintDef}`
           );
         }
 
@@ -724,8 +861,11 @@ export const runCopyMigration = async (
               await targetClient.query(idx.indexdef);
               addLog(jobId, `Created index: ${idx.indexname}`);
             } catch (err) {
-              // Index might already exist or have issues, continue
-              console.warn(`Failed to create index ${idx.indexname}:`, err);
+              const errorMessage = err instanceof Error ? err.message : String(err);
+              addLog(
+                jobId,
+                `Warning: could not create index ${idx.indexname} on ${tableName}: ${errorMessage}`
+              );
             }
           }
         }
@@ -771,7 +911,7 @@ export const runCopyMigration = async (
 
       try {
         await targetClient.query(
-          `ALTER TABLE "${fk.tableName}" ADD CONSTRAINT ${quoteIdentifier(
+          `ALTER TABLE public.${quoteIdentifier(fk.tableName)} ADD CONSTRAINT ${quoteIdentifier(
             fk.constraintName
           )} ${fk.constraintDef}`
         );
@@ -795,7 +935,38 @@ export const runCopyMigration = async (
       }
     }
 
+    // Policies can refer to other tables, so they also wait until every table is present.
+    for (const policy of rowSecurity.policies) {
+      try {
+        await targetClient.query(policy.sql);
+        addLog(jobId, `Created security policy: ${policy.name} on ${policy.table}`);
+      } catch (error: unknown) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const effect = rowSecurity.enabled.has(policy.table)
+          ? " Row-level security is on, so the rows it would allow stay hidden until you add it."
+          : "";
+        addLog(
+          jobId,
+          `Warning: could not create security policy ${policy.name} on ${policy.table}: ${errorMessage}.${effect}`
+        );
+      }
+    }
+    for (const tableName of rowSecurity.forced) {
+      try {
+        await targetClient.query(
+          `ALTER TABLE public.${quoteIdentifier(tableName)} FORCE ROW LEVEL SECURITY`
+        );
+      } catch (error: unknown) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        addLog(jobId, `Error forcing row-level security on ${tableName}: ${errorMessage}`);
+        tableErrors.push(`${tableName} (row-level security): ${errorMessage}`);
+      }
+    }
+
     // Restore sequence positions after data copy.
+    for (const sequence of migratedSequences) {
+      sequenceStates.set(sequence, await readSequenceState(sourceClient, sequence));
+    }
     for (const [sequenceName, sequenceState] of sequenceStates.entries()) {
       try {
         await targetClient.query(`SELECT setval($1::regclass, $2, $3)`, [
@@ -829,19 +1000,7 @@ export const runCopyMigration = async (
     addLog(jobId, `Error: ${errorMessage}`);
     updateJob(jobId, { status: "failed", error: errorMessage });
   } finally {
-    if (sourceClient) {
-      try {
-        await sourceClient.end();
-      } catch (e) {
-        console.error("Error closing source client:", e);
-      }
-    }
-    if (targetClient) {
-      try {
-        await targetClient.end();
-      } catch (e) {
-        console.error("Error closing target client:", e);
-      }
-    }
+    await closeQuietly(sourceClient);
+    await closeQuietly(targetClient);
   }
 };

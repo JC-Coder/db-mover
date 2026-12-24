@@ -153,7 +153,8 @@ export function MigrationPage() {
     es.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
-        if (data.logs) setLogs(data.logs);
+        // Updates carry only new lines. A reconnect starts over from offset 0.
+        if (data.logs) setLogs((lines) => [...lines.slice(0, data.logOffset), ...data.logs]);
         if (data.progress !== undefined) setProgress(data.progress);
         if (data.status) setStatus(data.status);
         if (data.dbType) setDbType(data.dbType);
