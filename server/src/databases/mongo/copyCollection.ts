@@ -63,12 +63,14 @@ export const copyDocuments = async (
   target: Collection,
   bypassValidation: boolean,
   onProgress: (copied: number) => void,
+  signal?: AbortSignal,
 ): Promise<ICopyResult> => {
   const result: ICopyResult = { copied: 0, alreadyPresent: 0, rejected: 0 };
   const cursor = source.find({}, { ...EXACT_VALUES, batchSize: BATCH_SIZE });
   let bypass = bypassValidation;
   try {
     while (await cursor.hasNext()) {
+      signal?.throwIfAborted();
       // One server reply at a time, which MongoDB caps at 16 MB however large the documents are.
       const documents = cursor.readBufferedDocuments();
       try {

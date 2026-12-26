@@ -135,6 +135,12 @@ export const readDependents = async (target: Client, plan: ICopyPlan): Promise<I
   return cascaded.filter(({ isRecreated }) => !isRecreated);
 };
 
+/** Finds views that go with the tables of a plan and only come back at the end of the copy. */
+export const readReplacedViews = async (target: Client, plan: ICopyPlan): Promise<IDependent[]> => {
+  const cascaded = await readCascade(target, "pg_class", plan.tables, plan, []);
+  return cascaded.filter(({ isRecreated, kind, columnId }) => isRecreated && columnId === 0 && (kind === "v" || kind === "m"));
+};
+
 /**
  * Finds what has to be dropped along with a type so that it can be created again: tables of the
  * plan that use it, and other types built on it. `usedBy` names anything outside the plan, which

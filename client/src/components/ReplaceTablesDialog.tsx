@@ -1,5 +1,6 @@
-import { RefObject, useEffect, useRef } from "react";
+import { RefObject, useRef } from "react";
 import { TriangleAlert } from "lucide-react";
+import { Dialog } from "@/components/ui/dialog";
 import { IReplacedObjects } from "@/types/browser";
 
 interface IReplaceTablesDialogProps {
@@ -34,18 +35,7 @@ export function ReplaceTablesDialog({
   onCancel,
   onConfirm,
 }: IReplaceTablesDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    dialog?.showModal();
-    cancelRef.current?.focus();
-    return () => {
-      dialog?.close();
-      returnFocusRef.current?.focus();
-    };
-  }, [returnFocusRef]);
 
   const names = replaced ? [...replaced.tables, ...replaced.definitions] : [];
   const noun = replaced && replaced.definitions.length > 0 ? "item" : "table";
@@ -54,15 +44,13 @@ export function ReplaceTablesDialog({
     : "Could not check the destination";
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="replace-tables-title"
-      aria-describedby="replace-tables-description"
-      onCancel={(event) => {
-        event.preventDefault();
-        onCancel();
-      }}
-      className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl border border-[var(--landing-border)] bg-[var(--landing-card)] p-0 text-[var(--landing-text)] shadow-2xl backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+    <Dialog
+      labelledBy="replace-tables-title"
+      describedBy="replace-tables-description"
+      onClose={onCancel}
+      initialFocusRef={cancelRef}
+      returnFocusRef={returnFocusRef}
+      className="max-w-lg"
     >
       <div className="space-y-4 p-6">
         <div className="flex items-center gap-3">
@@ -105,6 +93,6 @@ export function ReplaceTablesDialog({
           </button>
         </div>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

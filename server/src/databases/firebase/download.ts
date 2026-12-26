@@ -1,6 +1,9 @@
 import { ServiceAccount } from "firebase-admin/app";
 import { CollectionReference } from "firebase-admin/firestore";
 import archiver from "archiver";
+import { unlessAborted } from "../../lib/abort";
+import { assertDatabaseAccess } from "./connection";
+import { finalizeArchive } from "../../lib/archive";
 import { readCollection, selectRootCollections } from "./firestore";
 import { FirebaseMode, IInitializeApp, initializer } from "./helper";
 
@@ -10,12 +13,15 @@ export const runDownload = async (
   type: string,
   archive: archiver.Archiver,
   selectedObjects?: string[],
+  signal?: AbortSignal,
 ) => {
   // An unrecognised mode used to initialise neither client, and the download then
   // returned without finalising the archive, leaving the job running forever.
   if (type !== "rtdb" && type !== "firestore") {
     throw new Error(`Unsupported Firebase mode "${type}". Expected "rtdb" or "firestore".`);
   }
+
+  if (type === "rtdb") await assertDatabaseAccess(sourceUri, credent);
 
   const client = initializer({
     url: sourceUri,
@@ -26,9 +32,9 @@ export const runDownload = async (
 
   try {
     if (type === "rtdb") {
-      await downloadRealTimeDatabase(client, archive, selectedObjects);
+      await downloadRealTimeDatabase(client, archive, selectedObjects, signal);
     } else {
-      await downloadFirestore(client, archive, selectedObjects);
+      await downloadFirestore(client, archive, selectedObjects, signal);
     }
   } catch (error) {
     console.log("Error during download:", error);
@@ -46,6 +52,7 @@ const downloadRealTimeDatabase = async (
   client: IInitializeApp,
   archive: archiver.Archiver,
   selectedObjects?: string[],
+  signal?: AbortSignal,
 ) => {
   if (!client || !client.database) {
     throw new Error("Realtime Database client was not initialised.");
@@ -64,7 +71,7 @@ const downloadRealTimeDatabase = async (
       query = query.startAfter(lastKey);
     }
 
-    const snapshot = await query.once("value");
+    const snapshot = await unlessAborted(query.once("value"), signal);
     if (!snapshot.exists()) break;
 
     snapshot.forEach((child) => {
@@ -90,13 +97,14 @@ const downloadRealTimeDatabase = async (
     );
   }
 
-  return await archive.finalize();
+  await finalizeArchive(archive);
 };
 
 const downloadFirestore = async (
   client: IInitializeApp,
   archive: archiver.Archiver,
   selectedObjects?: string[],
+  signal?: AbortSignal,
 ) => {
   const firestore = client.firestore;
   if (!firestore) {
@@ -105,7 +113,7 @@ const downloadFirestore = async (
 
   const downloadCollection = async (collection: CollectionReference): Promise<void> => {
     const rows: Array<{ id: string; data: unknown }> = [];
-    for await (const { documents, subcollections } of readCollection(collection)) {
+    for await (const { documents, subcollections } of readCollection(collection, signal)) {
       rows.push(...documents.map((document) => ({ id: document.id, data: document.data() })));
       for (const subcollection of subcollections) await downloadCollection(subcollection);
     }
@@ -114,9 +122,9 @@ const downloadFirestore = async (
     }
   };
 
-  for (const collection of await selectRootCollections(firestore, selectedObjects)) {
+  for (const collection of await unlessAborted(selectRootCollections(firestore, selectedObjects), signal)) {
     await downloadCollection(collection);
   }
 
-  await archive.finalize();
+  await finalizeArchive(archive);
 };

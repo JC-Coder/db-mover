@@ -1,5 +1,5 @@
 import { MongoClient, MongoError, MongoServerError } from "mongodb";
-import { addLog, updateJob } from "../../lib/jobManager";
+import { addLog, failJob, getCancelSignal, updateJob } from "../../lib/jobManager";
 import {
   connectToMongo,
   createSelection,
@@ -48,6 +48,7 @@ export const runCopyMigration = async (
 ) => {
   let sourceClient: MongoClient | null = null;
   let targetClient: MongoClient | null = null;
+  const signal = getCancelSignal(jobId);
 
   try {
     updateJob(jobId, { status: "running", progress: 0 });
@@ -108,6 +109,7 @@ export const runCopyMigration = async (
           updateJob(jobId, {
             stats: { collections: collectionsProcessed, documents: documentsCopied + copied },
           }),
+        signal,
       );
       documentsCopied += result.copied;
       addLog(jobId, `Copied ${result.copied} documents from ${label}`);
@@ -147,11 +149,13 @@ export const runCopyMigration = async (
       ...planned.filter(isView),
     ];
     for (const item of collectionsThenViews) {
+      signal?.throwIfAborted();
       const label = `${item.database}.${item.info.name}`;
       try {
         await (isView(item) ? copyView(item) : copyCollection(item));
         addLog(jobId, `Finished: ${label}`);
       } catch (error: unknown) {
+        signal?.throwIfAborted();
         // Anything but a refusal by the server, such as a lost connection, would fail
         // every remaining collection too.
         if (error instanceof MongoError && !(error instanceof MongoServerError)) throw error;
@@ -175,10 +179,7 @@ export const runCopyMigration = async (
     addLog(jobId, "Migration completed successfully!");
     updateJob(jobId, { status: "completed", progress: 100 });
   } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error("Migration failed:", error);
-    addLog(jobId, `Error: ${errorMessage}`);
-    updateJob(jobId, { status: "failed", error: errorMessage });
+    failJob(jobId, error);
   } finally {
     if (sourceClient) await sourceClient.close();
     if (targetClient) await targetClient.close();

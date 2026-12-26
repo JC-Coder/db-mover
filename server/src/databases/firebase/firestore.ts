@@ -4,6 +4,7 @@ import {
   DocumentSnapshot,
   Firestore,
 } from "firebase-admin/firestore";
+import { unlessAborted } from "../../lib/abort";
 
 const PAGE_SIZE = 100;
 
@@ -16,14 +17,21 @@ export interface IFirestorePage {
  * Reads a collection page by page. A document that was deleted, or never created, can still have
  * subcollections. Queries leave it out, so the pages follow the listing instead.
  */
-export async function* readCollection(collection: CollectionReference): AsyncGenerator<IFirestorePage> {
-  const references = await collection.listDocuments();
+export async function* readCollection(
+  collection: CollectionReference,
+  signal?: AbortSignal,
+): AsyncGenerator<IFirestorePage> {
+  const references = await unlessAborted(collection.listDocuments(), signal);
   for (let start = 0; start < references.length; start += PAGE_SIZE) {
+    signal?.throwIfAborted();
     const page = references.slice(start, start + PAGE_SIZE);
-    const [snapshots, subcollections] = await Promise.all([
-      collection.firestore.getAll(...page),
-      Promise.all(page.map((reference) => reference.listCollections())),
-    ]);
+    const [snapshots, subcollections] = await unlessAborted(
+      Promise.all([
+        collection.firestore.getAll(...page),
+        Promise.all(page.map((reference) => reference.listCollections())),
+      ]),
+      signal,
+    );
     yield {
       documents: snapshots.filter((snapshot) => snapshot.exists),
       subcollections: subcollections.flat(),

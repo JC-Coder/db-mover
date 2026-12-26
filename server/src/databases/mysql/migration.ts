@@ -1,5 +1,5 @@
 import mysql from "mysql2/promise";
-import { addLog, updateJob } from "../../lib/jobManager";
+import { addLog, failJob, getCancelSignal, updateJob } from "../../lib/jobManager";
 import { completeCopy, logLeftOut, SAME_DATABASE_MESSAGE } from "../copyResult";
 import { abandonConnection, connectToMysql, isFatalError, releaseTables, startSnapshot } from "./connection";
 import { copyTableRows } from "./copyTable";
@@ -141,6 +141,7 @@ export const runCopyMigration = async (
 ) => {
   let sourceConnection: mysql.Connection | null = null;
   let targetConnection: mysql.Connection | null = null;
+  const signal = getCancelSignal(jobId);
 
   try {
     updateJob(jobId, { status: "running", progress: 0 });
@@ -290,9 +291,12 @@ export const runCopyMigration = async (
 
     // Migrate each table
     for (const tableName of tablesList) {
+      signal?.throwIfAborted();
       addLog(jobId, `Processing table: ${tableName}`);
 
       try {
+        if (!sourceConnection) throw new Error("The connection to the source was lost.");
+
         // Get CREATE TABLE statement
         const [createTableRows] = await sourceConnection.query<
           mysql.RowDataPacket[]
@@ -333,11 +337,14 @@ export const runCopyMigration = async (
             targetConnection,
             tableName,
             maxInsertBytes,
-            reportRows
+            reportRows,
+            signal
           );
         } catch (error) {
           // The abandoned result set leaves the source connection unusable for the next table.
           abandonConnection(sourceConnection);
+          sourceConnection = null;
+          signal?.throwIfAborted();
           sourceConnection = await connectToSource(sourceUri);
           hasSnapshot = startedWithSnapshot && (await beginSnapshot(sourceConnection));
           if (hasSnapshot) {
@@ -366,6 +373,7 @@ export const runCopyMigration = async (
 
         addLog(jobId, `Finished table: ${tableName}`);
       } catch (error: unknown) {
+        signal?.throwIfAborted();
         const errorMessage =
           error instanceof Error ? error.message : String(error);
         addLog(jobId, `Error processing table ${tableName}: ${errorMessage}`);
@@ -392,10 +400,7 @@ export const runCopyMigration = async (
 
     completeCopy(jobId, leftOut);
   } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error("Migration failed:", error);
-    addLog(jobId, `Error: ${errorMessage}`);
-    updateJob(jobId, { status: "failed", error: errorMessage });
+    failJob(jobId, error);
   } finally {
     if (sourceConnection) {
       try {

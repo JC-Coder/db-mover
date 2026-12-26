@@ -20,6 +20,8 @@ export interface IResponse {
 
 export interface ITestServer {
   url: string;
+  /** Where exports are written. */
+  directory: string;
   post: (route: string, body: object, headers?: Record<string, string>) => Promise<IResponse>;
 }
 
@@ -68,7 +70,7 @@ export const withServer = async (
       if (child.exitCode !== null) throw new Error("The server did not start");
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    await use({ url, post });
+    await use({ url, post, directory });
   } finally {
     child.kill("SIGKILL");
     await exited;

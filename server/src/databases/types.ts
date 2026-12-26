@@ -58,7 +58,8 @@ export interface IBrowserObjectList {
 }
 
 export interface IDatabaseAdapter {
-  verifyConnection(uri: string, credent?: ServiceAccount, type?: string): Promise<boolean>;
+  /** Rejects with the reason when the database cannot be reached. */
+  verifyConnection(uri: string, credent?: ServiceAccount, type?: string): Promise<void>;
   listBrowserObjects(connection: IBrowserConnection): Promise<IBrowserObjectList>;
   previewBrowserObject(
     connection: IBrowserConnection,
