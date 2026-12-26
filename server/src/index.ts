@@ -21,7 +21,9 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { stream, streamSSE } from "hono/streaming";
 import { config } from "./lib/config";
-import { createJob, getJob, addLog, updateJob } from "./lib/jobManager";
+import { unlessAborted } from "./lib/abort";
+import { addLog, cancelJob, createJob, failJob, getJob, updateJob } from "./lib/jobManager";
+import { describeConnectionFailure, getSafeOperationError } from "./lib/operationErrors";
 import { PRIVATE_ADDRESS_MESSAGE, withPublicNetworkOnly } from "./lib/privateNetwork";
 import { createRateLimiter, rateLimit } from "./lib/rateLimit";
 import { watchJob } from "./lib/watchJob";
@@ -36,8 +38,10 @@ import {
 import { getDatabaseAdapter, DatabaseType } from "./databases";
 import {
   BrowserServiceError,
+  isDatabaseType,
   listBrowserObjects,
   previewBrowserObject,
+  validateUri,
 } from "./services/browser";
 import { findReplacedObjects } from "./services/replacedObjects";
 import {
@@ -103,37 +107,6 @@ const getTelemetryIdentity = (c: { req: { header: (name: string) => string | und
     sessionId: sessionId && UUID_PATTERN.test(sessionId) ? sessionId : undefined,
     deployment: resolveDeployment(c.req.header("host")),
   };
-};
-
-// Driver errors can contain connection strings, so expose only a safe, actionable summary.
-const getSafeOperationError = (error: unknown): string => {
-  switch (classifyTelemetryError(error)) {
-    case "auth_failed":
-      return "Database authentication failed.";
-    case "host_not_found":
-      return "Database host could not be found.";
-    case "connection_refused":
-    case "network_unreachable":
-      return "Could not connect to the database.";
-    case "connection_timeout":
-      return "Database connection timed out.";
-    case "tls_error":
-      return "Database TLS connection failed.";
-    case "permission_denied":
-      return "Database permission was denied.";
-    case "database_not_found":
-      return "The requested database was not found.";
-    case "invalid_uri":
-      return "The database connection string is invalid.";
-    case "private_address":
-      return PRIVATE_ADDRESS_MESSAGE;
-    case "aborted":
-      return "The database operation was cancelled.";
-    case "unsupported_operation":
-      return "This database operation is not supported.";
-    default:
-      return "The database operation failed. Check the database connection and try again.";
-  }
 };
 
 // ── Telemetry relay ────────────────────────────────────────────────────────
@@ -603,7 +576,7 @@ app.post("/api/migrate/verify", async (c) => {
   const { uri, dbType = "mongodb", credent, firebaseType = "rtdb" } = body;
 
   const isFirestore = dbType === "firebase" && firebaseType === "firestore";
-  if (!isFirestore && !uri) {
+  if (!isFirestore && (typeof uri !== "string" || !uri)) {
     return c.json({ success: false, message: "Missing URI" }, 400);
   }
 
@@ -611,36 +584,21 @@ app.post("/api/migrate/verify", async (c) => {
     return c.json({ success: false, message: "Missing Firebase credentials" }, 400);
   }
 
-  // Validate URI format based on dbType
-  const uriPatterns: Record<DatabaseType, RegExp> = {
-    mongodb: /^mongodb(\+srv)?:\/\//,
-    postgres: /^postgres(ql)?:\/\//,
-    mysql: /^mysql:\/\//,
-    redis: /^rediss?:\/\//,
-    firebase: /^https:\/\/([a-z0-9-]+)(-default-rtdb)?\.(firebaseio\.com|firebasedatabase\.app)(\/.*)?$/i,
-  };
-
-  const pattern = uriPatterns[dbType as DatabaseType];
-  if (!isFirestore && (!pattern || !pattern.test(uri))) {
-    return c.json({ success: false, message: `Invalid ${dbType} URI` }, 400);
+  if (!isDatabaseType(dbType)) {
+    return c.json({ success: false, message: "Unsupported database type" }, 400);
   }
 
   try {
-    const adapter = getDatabaseAdapter(dbType as DatabaseType);
-    const isValid = await adapter.verifyConnection(uri, credent, firebaseType);
-    return c.json({
-      success: isValid,
-      message: isValid ? "Connection successful" : "Connection failed",
-    });
+    validateUri(dbType, uri, firebaseType);
+    await getDatabaseAdapter(dbType).verifyConnection(uri, credent, firebaseType);
+    return c.json({ success: true, message: "Connection successful" });
   } catch (error) {
-    return c.json(
-      {
-        success: false,
-        message: "Verification failed",
-        errorCode: classifyTelemetryError(error)
-      },
-      500,
-    );
+    if (error instanceof BrowserServiceError) {
+      return c.json({ success: false, message: error.message }, error.status);
+    }
+    const failure = describeConnectionFailure(error);
+    console.error("Connection test failed:", failure.errorCode);
+    return c.json({ success: false, ...failure });
   }
 });
 
@@ -689,7 +647,7 @@ app.post("/api/browser/schema", async (c) => {
     }
 
     console.error("Browser schema error:", error);
-    return c.json({ error: "Failed to load database schema" }, 500);
+    return c.json({ error: getSafeOperationError(error) }, 500);
   }
 });
 
@@ -756,10 +714,7 @@ app.post("/api/migrate/start", async (c) => {
           selectedObjects,
         );
       } catch (error) {
-        const errorMessage = getSafeOperationError(error);
-        console.error("Background migration failed:", errorMessage);
-        addLog(job.id, `Migration failed: ${errorMessage}`);
-        updateJob(job.id, { status: "failed", error: errorMessage });
+        failJob(job.id, error, getSafeOperationError(error));
       }
     };
 
@@ -769,6 +724,15 @@ app.post("/api/migrate/start", async (c) => {
 
   return c.json({ error: "Invalid migration type" }, 400);
 });
+
+app.post("/api/migrate/:jobId/cancel", (c) => {
+  const job = getJob(c.req.param("jobId"));
+  if (!job) return c.json({ error: "Job not found" }, 404);
+  cancelJob(job);
+  return c.json({ status: job.status });
+});
+
+const HEARTBEAT_MS = 15 * 1000;
 
 app.get("/api/migrate/:jobId/status", async (c) => {
   const jobId = c.req.param("jobId");
@@ -781,7 +745,13 @@ app.get("/api/migrate/:jobId/status", async (c) => {
   return streamSSE(c, async (stream) => {
     const closed = new AbortController();
     stream.onAbort(() => closed.abort());
-    for await (const data of watchJob(job, closed.signal)) await stream.writeSSE({ data });
+    // Lets the page notice a dead connection, and keeps proxies from closing a quiet one.
+    const heartbeat = setInterval(() => void stream.writeSSE({ event: "ping", data: "" }), HEARTBEAT_MS);
+    try {
+      for await (const data of watchJob(job, closed.signal)) await stream.writeSSE({ data });
+    } finally {
+      clearInterval(heartbeat);
+    }
   });
 });
 
@@ -805,6 +775,8 @@ app.post("/api/download", async (c) => {
   const startDownloadJob = async () => {
     const { PassThrough } = await import("stream");
     const passThrough = new PassThrough();
+    // An error nobody listens for ends the process.
+    passThrough.on("error", () => undefined);
     let uploadPromise: ReturnType<typeof uploadStreamToStorage> | undefined;
     updateJob(job.id, { status: "running", progress: 5 });
     addLog(job.id, "Starting database export archive...");
@@ -818,8 +790,11 @@ app.post("/api/download", async (c) => {
           job.outputBytes = bytes;
         },
       );
-      // Attach a handler immediately so an adapter failure cannot leave a rejected upload unobserved.
-      void uploadPromise.catch(() => undefined);
+      // Without this, an upload that fails would leave the export waiting for someone to read it.
+      void uploadPromise.catch((error: Error) => passThrough.destroy(error));
+      const { signal } = job.canceller;
+      signal.addEventListener("abort", () => passThrough.destroy(signal.reason), { once: true });
+      signal.throwIfAborted();
 
       const adapter = getDatabaseAdapter(dbType as DatabaseType);
       await adapter.runDownload(job.id, sourceUri, passThrough, credent, type, selectedObjects);
@@ -835,19 +810,14 @@ app.post("/api/download", async (c) => {
         fileSizeBytes: result.sizeBytes,
       });
     } catch (e) {
-      const errorMessage = getSafeOperationError(e);
-      console.error("Background download failed:", errorMessage);
-      addLog(job.id, `Export failed: ${errorMessage}`);
-      updateJob(job.id, {
-        status: "failed",
-        error: errorMessage,
-      });
       if (!passThrough.destroyed) {
         passThrough.destroy(e instanceof Error ? e : new Error(String(e)));
       }
-      if (uploadPromise) {
-        await uploadPromise.catch(() => undefined);
-      }
+      // Gives the upload a moment to delete what it stored, but the job ends either way.
+      if (uploadPromise) await unlessAborted(uploadPromise, AbortSignal.timeout(5000)).catch(() => undefined);
+      const { aborted, reason } = job.canceller.signal;
+      if (aborted) failJob(job.id, reason);
+      else failJob(job.id, e, getSafeOperationError(e));
     }
   };
 

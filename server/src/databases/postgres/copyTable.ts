@@ -60,7 +60,8 @@ export const copyTableRows = async (
   tableRef: string,
   columnList: string,
   ownRowsOnly: boolean,
-  onProgress: (rows: number) => void
+  onProgress: (rows: number) => void,
+  signal?: AbortSignal
 ): Promise<number> => {
   const reader = sourceClient.query(
     copyTo(`COPY (SELECT ${columnList} FROM ${ownRowsOnly ? "ONLY " : ""}${tableRef}) TO STDOUT`)
@@ -68,6 +69,6 @@ export const copyTableRows = async (
   const writer = targetClient.query(
     copyFrom(`COPY ${tableRef} (${columnList}) FROM STDIN`)
   );
-  await pipeline(reader, createRowCounter(onProgress), writer);
+  await pipeline(reader, createRowCounter(onProgress), writer, { signal });
   return writer.rowCount;
 };

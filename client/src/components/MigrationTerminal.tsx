@@ -1,15 +1,19 @@
 import { useEffect, useRef } from "react";
-import { CheckCircle2, XCircle, Loader2, Database, Layers, RotateCw, Download, HardDrive, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import { CheckCircle2, XCircle, Loader2, Database, Layers, RotateCw, Ban, Download, HardDrive, SlidersHorizontal, TriangleAlert } from "lucide-react";
 import { DatabaseBrand } from "@/components/DatabaseBrand";
 import { getDatabaseBrand } from "@/lib/databaseBrands";
 import { useTheme } from "@/lib/theme";
+import { IJobUpdate, JobStatus } from "@/lib/watchJob";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 
 export interface IMigrationTerminalProps {
   logs: string[];
+  logTimes: number[];
   progress: number;
-  status: "pending" | "running" | "completed" | "failed";
+  status: JobStatus;
+  isConnected?: boolean;
+  isCancelling?: boolean;
   dbType?: string;
   type?: "copy" | "download";
   selectedObjects?: string[];
@@ -17,14 +21,9 @@ export interface IMigrationTerminalProps {
   downloadExpiry?: string;
   fileSizeBytes?: number;
   leftOut?: string[];
-  stats?: {
-    collections: number;
-    documents: number;
-    keys?: number;
-    tables?: number;
-    totalDocuments?: number;
-  };
+  stats?: IJobUpdate["stats"];
   onRetry?: () => void;
+  onCancel?: () => void;
 }
 
 const formatBytes = (bytes: number): string => {
@@ -40,12 +39,37 @@ const STATUS_CONFIG = {
   running: { label: 'Running', color: 'text-[var(--landing-accent)]', bg: 'bg-[var(--landing-card-soft)]', border: 'border-[var(--landing-accent)]' },
   completed: { label: 'Completed', color: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20' },
   failed: { label: 'Failed', color: 'text-rose-400', bg: 'bg-rose-500/10', border: 'border-rose-500/20' },
+  cancelled: { label: 'Cancelled', color: 'text-amber-500', bg: 'bg-amber-500/10', border: 'border-amber-500/20' },
+};
+
+const getLogColor = (line: string): string => {
+  if (line.startsWith('Error')) return 'text-rose-500';
+  if (line.startsWith('Warning')) return 'text-amber-500';
+  if (/successfully|^Export completed/.test(line)) return 'text-emerald-500';
+  return 'text-[var(--landing-muted)]';
+};
+
+const formatLogTime = (time?: number): string =>
+  time ? new Date(time).toLocaleTimeString('en-GB', { hour12: false }) : '';
+
+const getCounts = (dbType: string | undefined, stats: NonNullable<IMigrationTerminalProps['stats']>) => {
+  const { collections = 0, documents = 0, tables = 0, keys = 0, totalDocuments = 0 } = stats;
+  if (dbType === 'redis') {
+    return [{ label: 'Keys', value: keys }, { label: 'Total keys', value: totalDocuments }].filter(({ value }) => value > 0);
+  }
+  if (collections + documents + tables === 0) return [];
+  return dbType === 'postgres' || dbType === 'mysql'
+    ? [{ label: 'Tables', value: tables }, { label: 'Rows', value: documents }]
+    : [{ label: 'Collections', value: collections }, { label: 'Documents', value: documents }];
 };
 
 export function MigrationTerminal({
   logs,
+  logTimes,
   progress,
   status,
+  isConnected = true,
+  isCancelling = false,
   dbType,
   type = "copy",
   selectedObjects,
@@ -55,9 +79,12 @@ export function MigrationTerminal({
   leftOut = [],
   stats,
   onRetry,
+  onCancel,
 }: IMigrationTerminalProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const cfg = STATUS_CONFIG[status];
+  const isActive = status === "pending" || status === "running";
+  const counts = stats ? getCounts(dbType, stats) : [];
   const brand = getDatabaseBrand(dbType);
   const { theme } = useTheme();
   const isDownload = type === "download";
@@ -73,7 +100,7 @@ export function MigrationTerminal({
       className="w-full max-w-2xl mx-auto space-y-8"
     >
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-4">
           {brand && dbType && (
             <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-[var(--landing-border)] bg-[var(--landing-card)]">
@@ -86,8 +113,8 @@ export function MigrationTerminal({
             </div>
           )}
           <div className="min-w-0">
-            <div className="flex items-center gap-3">
-              <h1 className="text-4xl font-bold text-[var(--landing-text)]">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-3xl sm:text-4xl font-bold text-[var(--landing-text)]">
                 {isDownload ? "Database Export" : "Migration"}
               </h1>
               {selectedObjects && selectedObjects.length > 0 && (
@@ -98,16 +125,20 @@ export function MigrationTerminal({
               )}
             </div>
             <p className="mt-2 text-base text-[var(--landing-subtle)]">
-              {status === 'pending' && (isDownload ? 'Preparing export…' : 'Starting up…')}
-              {status === 'running' && (isDownload ? 'Exporting database to compressed archive. Keep this tab open.' : 'Your data is being transferred. Keep this tab open.')}
+              {isActive && !isConnected && 'Lost the connection to DB Mover. Trying to reconnect…'}
+              {isActive && isConnected && isCancelling && 'Cancelling. This takes until the current step can be stopped safely.'}
+              {status === 'pending' && isConnected && !isCancelling && (isDownload ? 'Preparing export…' : 'Starting up…')}
+              {status === 'running' && isConnected && !isCancelling && (isDownload ? 'Exporting database to a compressed archive.' : 'Your data is being transferred.')}
+              {status === 'cancelled' && (isDownload ? 'The export was cancelled and its archive was deleted.' : 'The copy was cancelled, so the destination is incomplete. Check the logs for what was already copied.')}
               {status === 'completed' && (isDownload ? 'Export completed! Your backup archive is ready.' : leftOut.length > 0 ? 'Your data was copied, but some things were left out. See the list below.' : 'All done. Your data has been transferred successfully.')}
               {status === 'failed' && 'Something went wrong. Check the logs below and retry.'}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-3">
-          {status === 'failed' && onRetry && (
+          {onRetry && (
             <button
+              type="button"
               onClick={onRetry}
               className="flex items-center gap-2 rounded-xl border border-[var(--landing-border)] bg-[var(--landing-card)] px-5 py-2.5 text-base font-medium text-[var(--landing-text)] hover:border-[var(--landing-border-strong)] transition-colors"
             >
@@ -115,9 +146,21 @@ export function MigrationTerminal({
               Retry
             </button>
           )}
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={isCancelling}
+              className="flex items-center gap-2 rounded-xl border border-[var(--landing-border)] bg-[var(--landing-card)] px-5 py-2.5 text-base font-medium text-[var(--landing-text)] hover:border-[var(--landing-border-strong)] transition-colors disabled:opacity-50"
+            >
+              <Ban className="h-3.5 w-3.5" />
+              {isCancelling ? 'Cancelling…' : 'Cancel'}
+            </button>
+          )}
           <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-sm font-medium", cfg.color, cfg.bg, cfg.border)}>
             {status === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
             {status === 'completed' && <CheckCircle2 className="h-3 w-3" />}
+            {status === 'cancelled' && <Ban className="h-3 w-3" />}
             {status === 'failed' && <XCircle className="h-3 w-3" />}
             {cfg.label}
           </span>
@@ -183,7 +226,7 @@ export function MigrationTerminal({
             initial={{ width: 0 }}
             animate={{ width: `${progress}%` }}
             transition={{ duration: 0.5, ease: 'easeInOut' }}
-            className={cn("h-full rounded-full", status === 'failed' ? 'bg-rose-500' : status === 'completed' ? 'bg-emerald-500' : 'bg-[var(--landing-accent)]')}
+            className={cn("h-full rounded-full", status === 'failed' ? 'bg-rose-500' : status === 'cancelled' ? 'bg-amber-500' : status === 'completed' ? 'bg-emerald-500' : 'bg-[var(--landing-accent)]')}
           />
         </div>
 
@@ -195,20 +238,14 @@ export function MigrationTerminal({
               value={formatBytes(fileSizeBytes)}
             />
           ) : null}
-          {stats && (stats.collections > 0 || stats.documents > 0 || (stats.tables && stats.tables > 0)) ? (
-            <>
-              <StatCard
-                icon={<Layers className="h-4 w-4" />}
-                label={dbType === 'redis' ? 'Keys processed' : stats.tables ? 'Tables' : 'Collections'}
-                value={dbType === 'redis' ? stats.documents.toLocaleString() : stats.tables || stats.collections}
-              />
-              <StatCard
-                icon={<Database className="h-4 w-4" />}
-                label={dbType === 'redis' ? 'Total keys' : 'Documents'}
-                value={dbType === 'redis' && stats.totalDocuments ? stats.totalDocuments.toLocaleString() : stats.documents.toLocaleString()}
-              />
-            </>
-          ) : null}
+          {counts.map(({ label, value }, index) => (
+            <StatCard
+              key={label}
+              icon={index === 0 ? <Layers className="h-4 w-4" /> : <Database className="h-4 w-4" />}
+              label={label}
+              value={value.toLocaleString()}
+            />
+          ))}
         </div>
       </div>
 
@@ -224,6 +261,9 @@ export function MigrationTerminal({
         </div>
         <div
           ref={scrollRef}
+          tabIndex={0}
+          role="log"
+          aria-label="Log output"
           className="h-[300px] overflow-y-auto p-5 font-mono text-sm space-y-2"
         >
           {logs.length === 0 ? (
@@ -234,14 +274,9 @@ export function MigrationTerminal({
             logs.map((log, i) => (
               <div key={i} className="flex gap-3">
                 <span className="shrink-0 select-none text-[var(--landing-subtle)]">
-                  {new Date().toLocaleTimeString('en-GB', { hour12: false })}
+                  {formatLogTime(logTimes[i])}
                 </span>
-                <span className={cn(
-                  'break-all',
-                  log.includes('Error') || log.includes('Failed') ? 'text-rose-400' :
-                    log.includes('Success') || log.includes('Completed') ? 'text-emerald-400' :
-                      'text-[var(--landing-muted)]'
-                )}>
+                <span className={cn('min-w-0 break-words', getLogColor(log))}>
                   {log}
                 </span>
               </div>

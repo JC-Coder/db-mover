@@ -18,16 +18,11 @@ export const connectToMysql = async (
 };
 
 export const verifyConnection = async (uri: string) => {
-  let connection: mysql.Connection | null = null;
+  const connection = await connectToMysql(uri);
   try {
-    connection = await connectToMysql(uri);
     await connection.query("SELECT 1");
-    return true;
-  } catch (error) {
-    console.error("Connection verification failed:", error);
-    return false;
   } finally {
-    if (connection) await connection.end();
+    await connection.end();
   }
 };
 

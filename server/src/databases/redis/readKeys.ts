@@ -38,7 +38,7 @@ const dumpKeys = async (redis: Redis, names: Buffer[]): Promise<IDumpedKey[]> =>
 };
 
 /** Reads the whole database, or the selected key groups. Names stay buffers as they can be binary. */
-export async function* readKeys(redis: Redis, selectedGroups?: string[]): AsyncGenerator<IKeyBatch> {
+export async function* readKeys(redis: Redis, selectedGroups?: string[], signal?: AbortSignal): AsyncGenerator<IKeyBatch> {
   const selected = selectedGroups?.length ? new Set(selectedGroups) : null;
   const total = await redis.dbsize();
   let cursor = "0";
@@ -46,6 +46,7 @@ export async function* readKeys(redis: Redis, selectedGroups?: string[]): AsyncG
   let hasMatch = false;
 
   do {
+    signal?.throwIfAborted();
     const [next, names] = await redis.scanBuffer(cursor, "COUNT", SCAN_COUNT);
     cursor = next.toString();
     scanned += names.length;

@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { DatabaseBrand } from "@/components/DatabaseBrand";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import api from "@/lib/api";
+import { getApiError } from "@/lib/apiError";
 import { trackTelemetry } from "@/lib/telemetry";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -55,19 +56,6 @@ const INSPECTOR_MAX_WIDTH = 860;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-};
-
-const getErrorMessage = (error: unknown, fallback: string) => {
-  if (
-    isRecord(error) &&
-    isRecord(error.response) &&
-    isRecord(error.response.data) &&
-    typeof error.response.data.error === "string"
-  ) {
-    return error.response.data.error;
-  }
-
-  return fallback;
 };
 
 const getRedisDatabase = (sourceUri: string) => {
@@ -467,6 +455,8 @@ export function BrowserPage() {
   const [selectedRecordIndex, setSelectedRecordIndex] = useState<number | null>(null);
   const [isInspectorExpanded, setIsInspectorExpanded] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_DEFAULT_WIDTH);
+  // Only matters on small screens, which show either the object list or the data.
+  const [isSchemaOpen, setIsSchemaOpen] = useState(false);
   const [isResizingInspector, setIsResizingInspector] = useState(false);
 
   const groupedObjects = useMemo(() => {
@@ -533,7 +523,7 @@ export function BrowserPage() {
         setExpandedDbs(firstObject ? { [firstObject.database]: true } : {});
       } catch (error) {
         toast.error("Failed to load schema", {
-          description: getErrorMessage(error, "Check your connection details and try again."),
+          description: getApiError(error, "Check your connection details and try again."),
         });
       } finally {
         if (isMounted) setSchemaLoading(false);
@@ -620,7 +610,7 @@ export function BrowserPage() {
             mode: "browser",
           });
           toast.error("Failed to preview data", {
-            description: getErrorMessage(error, "The selected object could not be loaded."),
+            description: getApiError(error, "The selected object could not be loaded."),
           });
         }
       } finally {
@@ -714,7 +704,7 @@ export function BrowserPage() {
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--landing-bg)] text-[var(--landing-text)]">
+    <div className="flex h-dvh flex-col overflow-hidden bg-[var(--landing-bg)] text-[var(--landing-text)]">
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--landing-border)] bg-[var(--landing-bg)] px-4">
         <div className="flex min-w-0 items-center gap-3">
           <button
@@ -754,18 +744,34 @@ export function BrowserPage() {
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-[240px_minmax(620px,1fr)] overflow-x-auto xl:grid-cols-[260px_minmax(0,1fr)]">
-        <aside className="flex min-h-0 flex-col border-r border-[var(--landing-border)] bg-[var(--landing-card)]/20">
+      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)]">
+        <aside
+          className={cn(
+            "min-h-0 flex-col border-[var(--landing-border)] bg-[var(--landing-card)]/20 md:flex md:border-r",
+            isSchemaOpen ? "flex" : "hidden",
+          )}
+        >
           <div className="border-b border-[var(--landing-border)] p-3">
             <div className="mb-2 flex items-center justify-between">
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--landing-subtle)]">Schema</p>
-              <span className="font-mono text-[10px] text-[var(--landing-subtle)]">{objects.length}</span>
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-[10px] text-[var(--landing-subtle)]">{objects.length}</span>
+                <button
+                  type="button"
+                  onClick={() => setIsSchemaOpen(false)}
+                  aria-label="Close the object list"
+                  className="-m-2 p-2 text-[var(--landing-subtle)] hover:text-[var(--landing-text)] md:hidden"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <label className="relative block">
               <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--landing-subtle)]" />
               <input
                 value={schemaSearch}
                 onChange={(event) => setSchemaSearch(event.target.value)}
+                aria-label="Search objects"
                 placeholder="Search objects"
                 className="h-8 w-full border border-[var(--landing-border)] bg-[var(--landing-bg)] pl-8 pr-2 font-mono text-xs text-[var(--landing-text)] outline-none transition-colors placeholder:text-[var(--landing-subtle)] focus:border-cyan-500/60"
               />
@@ -784,6 +790,7 @@ export function BrowserPage() {
                 <div key={databaseName} className="mb-1">
                   <button
                     type="button"
+                    aria-expanded={Boolean(expandedDbs[databaseName])}
                     onClick={() => setExpandedDbs((current) => ({ ...current, [databaseName]: !current[databaseName] }))}
                     className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs font-semibold text-[var(--landing-muted)] transition-colors hover:bg-[var(--landing-card-soft)]/50 hover:text-[var(--landing-text)]"
                   >
@@ -811,9 +818,13 @@ export function BrowserPage() {
                               <button
                                 key={`${object.database}-${object.name}`}
                                 type="button"
-                                onClick={() => resetPaging(object)}
+                                aria-current={isActive || undefined}
+                                onClick={() => {
+                                  resetPaging(object);
+                                  setIsSchemaOpen(false);
+                                }}
                                 className={cn(
-                                  "flex w-full items-center gap-2 border-l-2 px-2 py-1.5 text-left text-xs transition-colors",
+                                  "flex w-full items-center gap-2 border-l-2 px-2 py-2.5 text-left text-xs transition-colors md:py-1.5",
                                   isActive
                                     ? "border-cyan-500 bg-cyan-500/10 text-cyan-500"
                                     : "border-transparent text-[var(--landing-subtle)] hover:bg-[var(--landing-card-soft)]/40 hover:text-[var(--landing-text)]",
@@ -835,10 +846,21 @@ export function BrowserPage() {
           </div>
         </aside>
 
-        <main className="flex min-h-0 min-w-0 flex-col bg-[var(--landing-card)]/10">
+        <main className={cn("min-h-0 min-w-0 flex-col bg-[var(--landing-card)]/10 md:flex", isSchemaOpen ? "hidden" : "flex")}>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--landing-border)] bg-[var(--landing-card)]/20 px-4 py-3">
+            <button
+              type="button"
+              onClick={() => setIsSchemaOpen(true)}
+              className="flex h-9 w-full items-center justify-between gap-2 border border-[var(--landing-border)] px-3 text-xs font-medium md:hidden"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Database className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate font-mono">{currentObjectLabel}</span>
+              </span>
+              <span className="shrink-0 text-[var(--landing-subtle)]">Change ({objects.length})</span>
+            </button>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs text-[var(--landing-subtle)]">
+              <div className="hidden items-center gap-2 text-xs text-[var(--landing-subtle)] md:flex">
                 <span className="font-mono">{activeObject?.database ?? "No schema"}</span>
                 <span>/</span>
                 <span className="font-mono text-[var(--landing-text)]">{currentObjectLabel}</span>
@@ -855,12 +877,13 @@ export function BrowserPage() {
               </div>
             </div>
 
-            <div className="flex min-w-[280px] flex-1 items-center justify-end gap-2">
+            <div className="flex min-w-[240px] flex-1 items-center justify-end gap-2">
               <label className="relative w-full max-w-sm">
                 <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--landing-subtle)]" />
                 <input
                   value={rowSearch}
                   onChange={(event) => setRowSearch(event.target.value)}
+                  aria-label="Filter visible records"
                   placeholder="Filter visible records"
                   className="h-8 w-full border border-[var(--landing-border)] bg-[var(--landing-bg)] pl-8 pr-2 font-mono text-xs text-[var(--landing-text)] outline-none transition-colors placeholder:text-[var(--landing-subtle)] focus:border-cyan-500/60"
                 />
@@ -888,7 +911,7 @@ export function BrowserPage() {
             )}
             style={browserGridStyle}
           >
-            <section className="min-h-0 min-w-0 p-4">
+            <section className="min-h-0 min-w-0 p-2 sm:p-4">
               {previewLoading ? (
                 <div className="flex h-full items-center justify-center border border-dashed border-[var(--landing-border)] text-[var(--landing-subtle)]">
                   <Loader2 className="h-6 w-6 animate-spin" />
@@ -913,7 +936,10 @@ export function BrowserPage() {
             </section>
 
             {selectedRecord && (
-              <aside className="relative hidden min-h-0 border-l border-[var(--landing-border)] bg-[var(--landing-card)]/20 lg:flex lg:flex-col">
+              <aside
+                aria-label="Selected record"
+                className="fixed inset-0 z-40 flex min-h-0 flex-col border-[var(--landing-border)] bg-[var(--landing-bg)] lg:relative lg:inset-auto lg:z-auto lg:border-l lg:bg-[var(--landing-card)]/20"
+              >
                 <button
                   type="button"
                   onPointerDown={(event) => {
@@ -921,7 +947,7 @@ export function BrowserPage() {
                     setIsResizingInspector(true);
                   }}
                   className={cn(
-                    "absolute -left-1 top-0 z-20 h-full w-2 cursor-col-resize border-l border-transparent transition-colors hover:border-cyan-500 hover:bg-cyan-500/10",
+                    "absolute -left-1 top-0 z-20 hidden h-full w-2 lg:block cursor-col-resize border-l border-transparent transition-colors hover:border-cyan-500 hover:bg-cyan-500/10",
                     isResizingInspector && "border-cyan-500 bg-cyan-500/10",
                   )}
                   aria-label="Resize inspector"
@@ -940,7 +966,7 @@ export function BrowserPage() {
                         setIsInspectorExpanded(shouldExpand);
                         setInspectorWidth(shouldExpand ? INSPECTOR_EXPANDED_WIDTH : INSPECTOR_DEFAULT_WIDTH);
                       }}
-                      className="flex h-7 w-7 items-center justify-center text-[var(--landing-subtle)] transition-colors hover:bg-[var(--landing-card-soft)] hover:text-[var(--landing-text)]"
+                      className="hidden h-7 w-7 items-center justify-center text-[var(--landing-subtle)] transition-colors hover:bg-[var(--landing-card-soft)] hover:text-[var(--landing-text)] lg:flex"
                       aria-label={isInspectorExpanded ? "Collapse inspector" : "Expand inspector"}
                       title={isInspectorExpanded ? "Collapse inspector" : "Expand inspector"}
                     >
@@ -952,7 +978,7 @@ export function BrowserPage() {
                         setSelectedRecord(null);
                         setSelectedRecordIndex(null);
                       }}
-                      className="text-[var(--landing-subtle)] transition-colors hover:text-[var(--landing-text)]"
+                      className="-m-2 p-2 text-[var(--landing-subtle)] transition-colors hover:text-[var(--landing-text)]"
                       aria-label="Close inspector"
                     >
                       <X className="h-4 w-4" />

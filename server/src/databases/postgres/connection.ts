@@ -10,7 +10,11 @@ const withLibpqTlsMode = (uri: string): string =>
   /[?&]sslmode=require(&|$)/.test(uri) ? `${uri}&uselibpqcompat=true` : uri;
 
 export const createPostgresClient = (uri: string, config: ClientConfig = {}): Client => {
-  const client = new Client({ connectionString: withLibpqTlsMode(uri), ...config });
+  const client = new Client({
+    connectionString: withLibpqTlsMode(uri),
+    connectionTimeoutMillis: 30000,
+    ...config,
+  });
   // A dropped connection emits "error", which ends the whole process when nothing listens.
   // The running query still rejects, so the caller handles the failure.
   client.on("error", (error) => console.error("PostgreSQL connection lost:", error.message));
@@ -24,16 +28,11 @@ export const connectToPostgres = async (uri: string) => {
 };
 
 export const verifyConnection = async (uri: string) => {
-  let client: Client | null = null;
+  const client = createPostgresClient(uri, { connectionTimeoutMillis: 10000 });
   try {
-    client = createPostgresClient(uri, { connectionTimeoutMillis: 5000 });
     await client.connect();
     await client.query("SELECT 1");
-    return true;
-  } catch (error) {
-    console.error("Connection verification failed:", error);
-    return false;
   } finally {
-    if (client) await client.end();
+    await client.end();
   }
 };

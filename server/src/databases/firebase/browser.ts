@@ -4,6 +4,7 @@ import {
   IBrowserPreview,
   IBrowserPreviewRequest,
 } from "../types";
+import { assertDatabaseExists } from "./connection";
 import { FirebaseMode, initializer } from "./helper";
 import { Query } from "firebase-admin/database";
 import { deleteApp } from "firebase-admin/app";
@@ -36,6 +37,7 @@ export const listBrowserObjects = async (
   }
 
   const mode = getFirebaseMode(connection);
+  if (mode === "rtdb") await assertDatabaseExists(connection.sourceUri);
   const client = initializer({
     url: connection.sourceUri,
     credential: connection.credent,

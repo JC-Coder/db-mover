@@ -9,7 +9,7 @@ import Redis from "ioredis";
 import { redisAdapter } from "../src/databases/redis";
 import { verifyConnection } from "../src/databases/redis/connection";
 import { runCopyMigration } from "../src/databases/redis/migration";
-import { createJob, Job } from "../src/lib/jobManager";
+import { cancelJob, createJob, Job } from "../src/lib/jobManager";
 import { startProxy } from "./proxy";
 
 const SOURCE_SERVER = process.env.TEST_REDIS_SOURCE_URL || "redis://127.0.0.1:6389";
@@ -139,7 +139,7 @@ test("redis: exports every key and finishes", () =>
 test("redis: a failed connection check does not keep reconnecting", async () => {
   const proxy = await startProxy(1, 0);
   try {
-    assert.equal(await verifyConnection(`redis://127.0.0.1:${proxy.port}`), false);
+    await assert.rejects(verifyConnection(`redis://127.0.0.1:${proxy.port}`));
     const attempts = proxy.connections();
     await setTimeout(1500);
     assert.equal(proxy.connections(), attempts);
@@ -147,3 +147,15 @@ test("redis: a failed connection check does not keep reconnecting", async () => 
     proxy.close();
   }
 });
+
+test("redis: a cancelled copy stops before the end", () =>
+  withRedisPair(async (source, target) => {
+    await fill(source, 2000, 10);
+    const job = createJob("copy", "redis");
+    job.emitter.on("update", () => {
+      if (job.stats.keys) cancelJob(job);
+    });
+    await runCopyMigration(job.id, sourceUri, targetUri);
+    assert.equal(job.status, "cancelled", job.logs.join("\n"));
+    assert.ok((await target.dbsize()) < 2000);
+  }));

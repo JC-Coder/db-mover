@@ -9,7 +9,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { Readable } from "stream";
 import path from "path";
 import fs from "fs";
-import { mkdir, readdir, stat, unlink } from "fs/promises";
+import { readdir, stat, unlink } from "fs/promises";
 import { config } from "./config";
 
 export interface IStorageUploadResult {
@@ -72,11 +72,8 @@ const getS3Client = (): S3Client => {
   return s3ClientInstance;
 };
 
-export const ensureLocalStorageDir = async (): Promise<void> => {
-  const dir = getLocalStorageDir();
-  if (!fs.existsSync(dir)) {
-    await mkdir(dir, { recursive: true });
-  }
+export const ensureLocalStorageDir = (): void => {
+  fs.mkdirSync(getLocalStorageDir(), { recursive: true });
 };
 
 const EXPORT_PREFIX = "job_";
@@ -181,7 +178,8 @@ export const uploadStreamToStorage = async (
     };
   } else {
     console.log(`[Storage] R2 credentials not configured. Saving archive "${fileName}" locally to ${getLocalStorageDir()}`);
-    await ensureLocalStorageDir();
+    // Without waiting, because an error on the stream is only noticed once it is piped below.
+    ensureLocalStorageDir();
     const filePath = getLocalFilePath(key);
     const writeStream = fs.createWriteStream(filePath);
     let writtenBytes = 0;
@@ -195,6 +193,10 @@ export const uploadStreamToStorage = async (
       writeStream.on("finish", resolve);
       writeStream.on("error", reject);
       stream.on("error", reject);
+    }).catch(async (error) => {
+      writeStream.destroy();
+      await unlink(filePath).catch(() => undefined);
+      throw error;
     });
 
     // Schedule auto-purge after expiry

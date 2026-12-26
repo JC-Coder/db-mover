@@ -5,7 +5,9 @@ import {
   Firestore,
   GrpcStatus,
 } from "firebase-admin/firestore";
-import { addLog, updateJob } from "../../lib/jobManager";
+import { unlessAborted } from "../../lib/abort";
+import { addLog, failJob, getCancelSignal, updateJob } from "../../lib/jobManager";
+import { assertDatabaseExists } from "./connection";
 import { readCollection, retargetReferences, selectRootCollections } from "./firestore";
 import { FirebaseMode, IInitializeApp, initializer } from "./helper";
 import { Database } from "firebase-admin/database";
@@ -22,6 +24,7 @@ async function migrateDatabase(
     addLog(jobId, `Selective RTDB migration enabled (${selectedSet.size} paths selected)`);
   }
 
+  const signal = getCancelSignal(jobId);
   const BATCH_SIZE = 100;
   let lastKey: string | null = null;
   let total = 0;
@@ -37,7 +40,7 @@ async function migrateDatabase(
         .limitToFirst(BATCH_SIZE);
     }
 
-    const snap = await query.once("value");
+    const snap = await unlessAborted(query.once("value"), signal);
     if (!snap.exists()) break;
 
     const updates: Record<string, any> = {};
@@ -58,7 +61,7 @@ async function migrateDatabase(
     });
 
     if (Object.keys(updates).length > 0) {
-      await targetDb.ref("/").update(updates);
+      await unlessAborted(targetDb.ref("/").update(updates), signal);
     }
 
     total += count;
@@ -96,7 +99,8 @@ async function migrateFirestore(
   jobId: string,
   selectedObjects?: string[],
 ) {
-  const collections = await selectRootCollections(sourceFirestore, selectedObjects);
+  const signal = getCancelSignal(jobId);
+  const collections = await unlessAborted(selectRootCollections(sourceFirestore, selectedObjects), signal);
   if (selectedObjects?.length) {
     addLog(jobId, `Selective Firestore migration enabled (${collections.length} collections selected)`);
   }
@@ -125,7 +129,7 @@ async function migrateFirestore(
   };
 
   const copyCollection = async (collection: CollectionReference): Promise<void> => {
-    for await (const { documents, subcollections } of readCollection(collection)) {
+    for await (const { documents, subcollections } of readCollection(collection, signal)) {
       const writes = documents.map(copyDocument);
       await writer.flush();
       await Promise.all(writes);
@@ -134,20 +138,23 @@ async function migrateFirestore(
     }
   };
 
-  for (const collection of collections) {
-    addLog(
-      jobId,
-      `Processing [${sourceFirestore.databaseId}.${collection.id}] -> [${targetFirestore.databaseId}.${collection.id}]`,
-    );
-    await copyCollection(collection);
-    collectionsCopied += 1;
-    updateJob(jobId, {
-      progress: (collectionsCopied / collections.length) * 100,
-      stats: { collections: collectionsCopied, documents: documentsCopied },
-    });
-    addLog(jobId, `Finished ${collection.id} (${collectionsCopied}/${collections.length})`);
+  try {
+    for (const collection of collections) {
+      addLog(
+        jobId,
+        `Processing [${sourceFirestore.databaseId}.${collection.id}] -> [${targetFirestore.databaseId}.${collection.id}]`,
+      );
+      await copyCollection(collection);
+      collectionsCopied += 1;
+      updateJob(jobId, {
+        progress: (collectionsCopied / collections.length) * 100,
+        stats: { collections: collectionsCopied, documents: documentsCopied },
+      });
+      addLog(jobId, `Finished ${collection.id} (${collectionsCopied}/${collections.length})`);
+    }
+  } finally {
+    await writer.close();
   }
-  await writer.close();
 
   addLog(jobId, `Copied ${documentsCopied} documents.`);
   if (documentsFailed > 0) {
@@ -174,6 +181,7 @@ export const runCopyMigration = async (
     // 1. Connect
     if (type === "rtdb") {
       addLog(jobId, "Connecting to source database...");
+      await assertDatabaseExists(sourceUri);
       sourceClient = initializer({
         url: sourceUri,
         type: type as FirebaseMode,
@@ -185,6 +193,7 @@ export const runCopyMigration = async (
       if (!sourceDb) throw new Error("DB not initialized");
       addLog(jobId, "Connected to source.");
       addLog(jobId, "Connecting to target database...");
+      await assertDatabaseExists(targetUri);
       targetClient = initializer({
         url: targetUri,
         type: type as FirebaseMode,
@@ -224,10 +233,7 @@ export const runCopyMigration = async (
       updateJob(jobId, { status: "completed", progress: 100 });
     }
   } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error("Migration failed:", error);
-    addLog(jobId, `Error: ${errorMessage}`);
-    updateJob(jobId, { status: "failed", error: errorMessage });
+    failJob(jobId, error);
   } finally {
     if (sourceClient) {
       if (sourceClient.database) sourceClient.database.goOffline();

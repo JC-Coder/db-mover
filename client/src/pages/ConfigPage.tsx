@@ -2,6 +2,8 @@ import { useNavigate, useParams } from "react-router-dom";
 import { DatabaseConfigForm } from "@/components/DatabaseConfigForm";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import api from "@/lib/api";
+import { getApiError } from "@/lib/apiError";
+import { saveJobConfig } from "@/lib/jobConfig";
 import { toast } from "sonner";
 import { motion } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
@@ -26,10 +28,7 @@ export function ConfigPage() {
 
 			const { jobId } = res.data;
 
-			// Store migration config for retry functionality
-			sessionStorage.setItem(
-				`migration_${jobId}`,
-				JSON.stringify({
+			saveJobConfig(jobId, {
 					type: 'copy',
 					sourceUri: config.sourceUri,
 					targetUri: config.targetUri,
@@ -38,8 +37,7 @@ export function ConfigPage() {
 					firebaseType: config.firebaseType,
 					dbType: dbType,
 					selectedObjects: config.selectedObjects,
-				}),
-			);
+				});
 
 			toast.success('Migration started', {
 				description: 'Your data is being transferred securely.',
@@ -47,20 +45,7 @@ export function ConfigPage() {
 			navigate(`/migration/${jobId}`);
 		} catch (err: unknown) {
 			console.error(err);
-			const msg =
-				typeof err === "object" &&
-					err !== null &&
-					"response" in err &&
-					typeof err.response === "object" &&
-					err.response !== null &&
-					"data" in err.response &&
-					typeof err.response.data === "object" &&
-					err.response.data !== null &&
-					"error" in err.response.data &&
-					typeof err.response.data.error === "string"
-					? err.response.data.error
-					: 'Failed to start migration job.';
-			toast.error('Migration failed', { description: msg });
+			toast.error('Migration failed', { description: getApiError(err, 'Failed to start migration job.') });
 			throw err; // Re-throw to let form handle loading state
 		}
 	};
@@ -77,30 +62,20 @@ export function ConfigPage() {
 
 			if (response.data?.jobId) {
 				const { jobId } = response.data;
-				sessionStorage.setItem(
-					`migration_${jobId}`,
-					JSON.stringify({
+				saveJobConfig(jobId, {
 						type: 'download',
 						sourceUri: config.sourceUri,
 						credent: config.credent,
 						typeMode: config.type,
 						dbType: dbType,
 						selectedObjects: config.selectedObjects,
-					}),
-				);
+					});
 				navigate(`/migration/${jobId}`);
 			} else {
 				toast.error('Failed to initialize export job');
 			}
 		} catch (err: unknown) {
-			const msg =
-				typeof err === 'object' &&
-					err !== null &&
-					'response' in err &&
-					typeof (err as { response?: { data?: { error?: string } } }).response?.data?.error === 'string'
-					? (err as { response: { data: { error: string } } }).response.data.error
-					: 'Failed to start export job.';
-			toast.error('Export failed', { description: msg });
+			toast.error('Export failed', { description: getApiError(err, 'Failed to start export job.') });
 			throw err;
 		}
 	};

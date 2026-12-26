@@ -18,8 +18,11 @@ import { Uploader } from './ui/uploader';
 import { CheckBox } from './ui/checkbox';
 import { TableSelectionModal } from './TableSelectionModal';
 import { ReplaceTablesDialog } from './ReplaceTablesDialog';
+import { ConnectionTest, IConnectionResult } from './ConnectionTest';
+import { Dialog } from './ui/dialog';
+import { clearJobConfigs } from "@/lib/jobConfig";
 import { cn } from "@/lib/utils";
-import { DatabaseMode, IBrowseConfig, ICopyConfig, IDownloadConfig, IFirebaseConfig, IReplacedObjects } from "@/types/browser";
+import { DatabaseMode, IBrowseConfig, IBrowserConnectionPayload, ICopyConfig, IDownloadConfig, IFirebaseConfig, IReplacedObjects } from "@/types/browser";
 import { trackTelemetry } from "@/lib/telemetry";
 import api from "@/lib/api";
 
@@ -31,6 +34,15 @@ interface IDatabaseConfigFormProps {
 }
 
 type FirebaseMode = 'rtdb' | 'firestore';
+type DatabaseType = IBrowserConnectionPayload['dbType'];
+
+interface IVerifyResponse {
+	success?: boolean;
+	message?: string;
+	detail?: string;
+	errorCode?: string;
+	error?: string;
+}
 
 const getPlaceholder = (dbType: string): string => {
 	switch (dbType) {
@@ -48,8 +60,8 @@ const validateUri = (uri: string, dbType: string): boolean => {
 		mongodb: /^mongodb(\+srv)?:\/\//,
 		postgres: /^postgres(ql)?:\/\//,
 		mysql: /^mysql:\/\//,
-		redis: /^redis?:\/\//,
-		firebase: /^https:\/\/([a-z0-9-]+)(-default-rtdb)?\.(firebaseio\.com|firebasedatabase\.app)(\/.*)?$/i,
+		redis: /^rediss?:\/\//,
+		firebase: /^https:\/\/([a-z0-9-]+)(\.[a-z0-9-]+)?\.(firebaseio\.com|firebasedatabase\.app)(\/.*)?$/i,
 	};
 	const pattern = patterns[dbType];
 	return pattern ? pattern.test(uri) : false;
@@ -135,80 +147,71 @@ function GuideModal({ dbType, onClose }: { dbType: string; onClose: () => void }
 	};
 
 	return (
-		<div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-			<div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
-			<motion.div
-				initial={{ opacity: 0, scale: 0.95, y: 8 }}
-				animate={{ opacity: 1, scale: 1, y: 0 }}
-				exit={{ opacity: 0, scale: 0.95, y: 8 }}
-				transition={{ duration: 0.2 }}
-				className="relative w-full max-w-lg rounded-2xl border border-[var(--landing-border)] bg-[var(--landing-card)] shadow-2xl overflow-hidden"
-			>
-				<div className="flex items-center justify-between px-6 py-4 border-b border-[var(--landing-border)]">
-					<h3 className="font-semibold text-[var(--landing-text)]">How DB Mover works</h3>
-					<button onClick={onClose} className="text-[var(--landing-subtle)] hover:text-[var(--landing-text)] transition-colors">
-						<X className="h-4 w-4" />
-					</button>
+		<Dialog labelledBy="guide-title" onClose={onClose} className="max-w-lg overflow-hidden">
+			<div className="flex items-center justify-between px-6 py-4 border-b border-[var(--landing-border)]">
+				<h2 id="guide-title" className="font-semibold text-[var(--landing-text)]">How DB Mover works</h2>
+				<button type="button" onClick={onClose} aria-label="Close" className="text-[var(--landing-subtle)] hover:text-[var(--landing-text)] transition-colors">
+					<X className="h-4 w-4" />
+				</button>
+			</div>
+
+			<div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
+				{/* Steps */}
+				<div className="space-y-3">
+					{[
+						{ n: '1', title: 'Pick your database', body: 'Select the engine you want to copy or back up. You\'ve already done this.' },
+						{ n: '2', title: 'Paste your connection string', body: 'For Copy: paste both source and destination URIs. For Backup: only the source is needed.' },
+						{ n: '3', title: 'Hit run', body: 'DB Mover handles the dump, transfer, and restore. Watch live logs as it runs.' },
+					].map(({ n, title, body }) => (
+						<div key={n} className="flex gap-4">
+							<span className="shrink-0 text-xs font-bold text-[var(--landing-accent)] mt-0.5">{n}</span>
+							<div>
+								<p className="text-sm font-medium text-[var(--landing-text)]">{title}</p>
+								<p className="text-sm text-[var(--landing-muted)] mt-0.5">{body}</p>
+							</div>
+						</div>
+					))}
 				</div>
 
-				<div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
-					{/* Steps */}
-					<div className="space-y-3">
-						{[
-							{ n: '1', title: 'Pick your database', body: 'Select the engine you want to copy or back up. You\'ve already done this.' },
-							{ n: '2', title: 'Paste your connection string', body: 'For Copy: paste both source and destination URIs. For Backup: only the source is needed.' },
-							{ n: '3', title: 'Hit run', body: 'DB Mover handles the dump, transfer, and restore. Watch live logs as it runs.' },
-						].map(({ n, title, body }) => (
-							<div key={n} className="flex gap-4">
-								<span className="shrink-0 text-xs font-bold text-[var(--landing-accent)] mt-0.5">{n}</span>
-								<div>
-									<p className="text-sm font-medium text-[var(--landing-text)]">{title}</p>
-									<p className="text-sm text-[var(--landing-muted)] mt-0.5">{body}</p>
-								</div>
+				<div className="h-px bg-[var(--landing-border)]" />
+
+				{/* IP Allowlist */}
+				<div className="space-y-3">
+					<div className="flex items-center gap-2">
+						<ShieldAlert className="h-4 w-4 text-[var(--landing-accent)]" />
+						<p className="text-sm font-semibold text-[var(--landing-text)]">IP allowlist — most common issue</p>
+					</div>
+					<p className="text-sm text-[var(--landing-muted)] leading-relaxed">
+						Cloud databases block outside connections by default. Before running, whitelist the server IP in your provider's network settings — or temporarily allow <span className="font-mono text-[var(--landing-code)]">0.0.0.0/0</span>.
+					</p>
+					<div className="rounded-xl border border-[var(--landing-border)] bg-[var(--landing-bg)] divide-y divide-[var(--landing-border)]">
+						{ipSteps.map(({ service, path }) => (
+							<div key={service} className="px-4 py-3">
+								<p className="text-xs font-medium text-[var(--landing-text)]">{service}</p>
+								<p className="text-xs text-[var(--landing-subtle)] mt-0.5">{path}</p>
 							</div>
 						))}
 					</div>
-
-					<div className="h-px bg-[var(--landing-border)]" />
-
-					{/* IP Allowlist */}
-					<div className="space-y-3">
-						<div className="flex items-center gap-2">
-							<ShieldAlert className="h-4 w-4 text-[var(--landing-accent)]" />
-							<p className="text-sm font-semibold text-[var(--landing-text)]">IP allowlist — most common issue</p>
-						</div>
-						<p className="text-sm text-[var(--landing-muted)] leading-relaxed">
-							Cloud databases block outside connections by default. Before running, whitelist the server IP in your provider's network settings — or temporarily allow <span className="font-mono text-[var(--landing-code)]">0.0.0.0/0</span>.
-						</p>
-						<div className="rounded-xl border border-[var(--landing-border)] bg-[var(--landing-bg)] divide-y divide-[var(--landing-border)]">
-							{ipSteps.map(({ service, path }) => (
-								<div key={service} className="px-4 py-3">
-									<p className="text-xs font-medium text-[var(--landing-text)]">{service}</p>
-									<p className="text-xs text-[var(--landing-subtle)] mt-0.5">{path}</p>
-								</div>
-							))}
-						</div>
-					</div>
-
-					<div className="h-px bg-[var(--landing-border)]" />
-
-					{/* Connection string format */}
-					<div className="space-y-2">
-						<p className="text-sm font-semibold text-[var(--landing-text)]">
-							{DB_NAMES[dbType] || 'Database'} connection string format
-						</p>
-						<div className="rounded-xl border border-[var(--landing-border)] bg-[var(--landing-bg)] px-4 py-3">
-							<p className="font-mono text-xs text-[var(--landing-code)] break-all">
-								{formatExamples[dbType] || formatExamples.mongodb}
-							</p>
-						</div>
-						<p className="text-xs text-[var(--landing-subtle)]">
-							Find this in your hosting provider's connection details or dashboard.
-						</p>
-					</div>
 				</div>
-			</motion.div>
-		</div>
+
+				<div className="h-px bg-[var(--landing-border)]" />
+
+				{/* Connection string format */}
+				<div className="space-y-2">
+					<p className="text-sm font-semibold text-[var(--landing-text)]">
+						{DB_NAMES[dbType] || 'Database'} connection string format
+					</p>
+					<div className="rounded-xl border border-[var(--landing-border)] bg-[var(--landing-bg)] px-4 py-3">
+						<p className="font-mono text-xs text-[var(--landing-code)] break-all">
+							{formatExamples[dbType] || formatExamples.mongodb}
+						</p>
+					</div>
+					<p className="text-xs text-[var(--landing-subtle)]">
+						Find this in your hosting provider's connection details or dashboard.
+					</p>
+				</div>
+			</div>
+		</Dialog>
 	);
 }
 
@@ -226,6 +229,8 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 	const [pendingCopy, setPendingCopy] = useState<{ config: ICopyConfig; replaced: IReplacedObjects | null } | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [verifying, setVerifying] = useState(false);
+	const [connectionResults, setConnectionResults] = useState<IConnectionResult[]>([]);
+	const testRunRef = useRef(0);
 	const [showSource, setShowSource] = useState(false);
 	const [showTarget, setShowTarget] = useState(false);
 	const [showGuide, setShowGuide] = useState(false);
@@ -318,47 +323,60 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 		setFirebaseSourceError(null); setFirebaseTargetError(null);
 		setMode('copy'); setFirebaseMode('rtdb');
 		setIsPartialEnabled(false); setSelectedObjects([]); setSelectionSource('');
-		clearDraft(dbType); setHasDraft(false);
+		clearDraft(dbType); clearJobConfigs(); setHasDraft(false);
+	};
+
+	useEffect(() => {
+		// A result only describes the details it was run with.
+		testRunRef.current += 1;
+		setConnectionResults([]);
+		setVerifying(false);
+	}, [mode, sourceUri, targetUri, firebaseMode, firebaseSourceConfig, firebaseTargetConfig]);
+
+	const testConnection = async (
+		side: IConnectionResult['side'],
+		uri: string,
+		credent: IFirebaseConfig | null,
+	): Promise<IConnectionResult> => {
+		const fail = (message: string, detail?: string) => ({ side, isConnected: false, message, detail });
+		if (dbType === 'firebase' && !credent) return fail('Upload the service account JSON first.');
+		if (dbType !== 'firebase' || firebaseMode === 'rtdb') {
+			if (!uri.trim()) return fail('Paste a connection string first.');
+			if (!validateUri(uri, dbType)) return fail(`This is not a valid ${DB_NAMES[dbType] ?? dbType} connection string.`);
+		}
+
+		const telemetry = { databaseType: dbType as DatabaseType };
+		try {
+			const { data } = await api.post<IVerifyResponse>(
+				'/migrate/verify',
+				{ uri, dbType, credent: credent ?? undefined, firebaseType: firebaseMode },
+				{ validateStatus: () => true },
+			);
+			trackTelemetry(data.success ? 'connection_verified' : 'connection_verification_failed', telemetry);
+			if (data.success) return { side, isConnected: true, message: 'Connected.' };
+			// The server only gets as far as looking for the database once the login is accepted.
+			const isCreatedByCopy = side === 'Destination' && (dbType === 'postgres' || dbType === 'mysql');
+			if (isCreatedByCopy && data.errorCode === 'database_not_found') {
+				return { side, isConnected: true, message: 'Connected. The database does not exist yet, so the copy will try to create it.' };
+			}
+			return fail(data.message ?? data.error ?? 'The connection could not be tested.', data.detail);
+		} catch {
+			trackTelemetry('connection_verification_failed', telemetry);
+			return fail('DB Mover itself did not answer. Check that its server is running.');
+		}
 	};
 
 	const handleVerifyConnection = async () => {
-		if (dbType === 'firebase' && !firebaseSourceConfig) {
-			toast.error('Missing credentials', { description: 'Upload your Firebase Service Account JSON first.' });
-			return;
-		}
-
-		if (dbType === 'firebase' && firebaseMode === 'rtdb' && !validateUri(sourceUri, dbType)) {
-			toast.error('Invalid source URL', { description: 'Check your RTDB URL format.' });
-			return;
-		}
-
+		const run = ++testRunRef.current;
+		setConnectionResults([]);
 		setVerifying(true);
-		try {
-			const response = await fetch('/api/migrate/verify', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					uri: sourceUri,
-					dbType,
-					credent: dbType === 'firebase' ? firebaseSourceConfig : undefined,
-					firebaseType: firebaseMode,
-				}),
-			});
-			const result = await response.json() as { success?: boolean; message?: string };
-			if (!response.ok || !result.success) {
-				trackTelemetry('connection_verification_failed', { databaseType: dbType as 'mongodb' | 'postgres' | 'mysql' | 'redis' | 'firebase' });
-				toast.error('Connection failed', { description: result.message || 'Unable to verify this connection.' });
-				return;
-			}
-
-			trackTelemetry('connection_verified', { databaseType: dbType as 'mongodb' | 'postgres' | 'mysql' | 'redis' | 'firebase' });
-			toast.success('Connection successful');
-		} catch {
-			trackTelemetry('connection_verification_failed', { databaseType: dbType as 'mongodb' | 'postgres' | 'mysql' | 'redis' | 'firebase' });
-			toast.error('Connection failed', { description: 'Unable to reach the verification service.' });
-		} finally {
-			setVerifying(false);
-		}
+		const results = await Promise.all([
+			testConnection('Source', sourceUri, firebaseSourceConfig),
+			...(mode === 'copy' ? [testConnection('Destination', targetUri, firebaseTargetConfig)] : []),
+		]);
+		if (run !== testRunRef.current) return;
+		setConnectionResults(results);
+		setVerifying(false);
 	};
 
 	const handleSubmit = async (e: React.FormEvent) => {
@@ -483,9 +501,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 
 	return (
 		<>
-			<AnimatePresence>
-				{showGuide && <GuideModal dbType={dbType} onClose={() => setShowGuide(false)} />}
-			</AnimatePresence>
+			{showGuide && <GuideModal dbType={dbType} onClose={() => setShowGuide(false)} />}
 
 			<motion.div
 				initial={{ opacity: 0, y: 10 }}
@@ -533,6 +549,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 						<button
 							key={m}
 							type="button"
+							aria-pressed={mode === m}
 							onClick={() => {
 								setMode(m);
 								trackTelemetry("mode_selected", {
@@ -570,7 +587,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 						/>)}
 					{/* Source */}
 					<div className="space-y-2">
-						<label className="text-sm font-semibold uppercase tracking-widest text-[var(--landing-subtle)]">
+						<label htmlFor={firebaseMode === 'rtdb' ? 'source-uri' : 'upload-source'} className="text-sm font-semibold uppercase tracking-widest text-[var(--landing-subtle)]">
 							Source
 						</label>
 						<div className="space-y-3">
@@ -592,6 +609,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 										type="button"
 										className="absolute right-3 top-3 text-[var(--landing-subtle)] hover:text-[var(--landing-muted)] transition-colors"
 										onClick={() => setShowSource(!showSource)}
+										aria-label={showSource ? "Hide the source connection string" : "Show the source connection string"}
 									>
 										{showSource ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
 									</button>
@@ -646,6 +664,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 										type="button"
 										role="switch"
 										aria-checked={isPartialEnabled}
+										aria-label="Selective Transfer"
 										onClick={() => {
 											if (!isPartialEnabled) {
 												if (!sourceUri && !(dbType === 'firebase' && firebaseSourceConfig)) {
@@ -661,7 +680,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 											}
 										}}
 										className={cn(
-											"relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none",
+											"relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--landing-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--landing-card)]",
 											isPartialEnabled ? "bg-[var(--landing-accent)]" : "bg-[var(--landing-border)]"
 										)}
 									>
@@ -686,7 +705,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 								exit={{ opacity: 0, height: 0 }}
 								className="space-y-2 overflow-hidden"
 							>
-								<label className="text-sm font-semibold uppercase tracking-widest text-[var(--landing-subtle)]">
+								<label htmlFor={firebaseMode === 'rtdb' ? 'target-uri' : 'upload-target'} className="text-sm font-semibold uppercase tracking-widest text-[var(--landing-subtle)]">
 									Destination
 								</label>
 								<div className="space-y-3">
@@ -708,6 +727,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 												type="button"
 												className="absolute right-3 top-3 text-[var(--landing-subtle)] hover:text-[var(--landing-muted)] transition-colors"
 												onClick={() => setShowTarget(!showTarget)}
+												aria-label={showTarget ? "Hide the destination connection string" : "Show the destination connection string"}
 											>
 												{showTarget ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
 											</button>
@@ -758,6 +778,8 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 						)}
 					</AnimatePresence>
 
+					<ConnectionTest results={connectionResults} />
+
 					{/* Submit */}
 					<button
 						type="button"
@@ -765,7 +787,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 						disabled={loading || verifying}
 						className="w-full h-13 rounded-xl border border-[var(--landing-border)] text-[var(--landing-text)] text-base font-semibold hover:border-[var(--landing-accent)] transition-colors disabled:opacity-50 flex items-center justify-center gap-2 p-3"
 					>
-						{verifying ? <><Loader2 className="h-4 w-4 animate-spin" /> Testing connection…</> : 'Test connection'}
+						{verifying ? <><Loader2 className="h-4 w-4 animate-spin" /> Testing…</> : mode === 'copy' ? 'Test both connections' : 'Test connection'}
 					</button>
 					<button
 						ref={submitRef}

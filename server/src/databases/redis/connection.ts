@@ -21,13 +21,7 @@ export const connectToRedis = async (uri: string): Promise<Redis> => {
   }
 };
 
-export const verifyConnection = async (uri: string): Promise<boolean> => {
-  try {
-    const redis = await connectToRedis(uri);
-    redis.disconnect();
-    return true;
-  } catch (error) {
-    console.error("Redis connection verification failed:", error);
-    return false;
-  }
+export const verifyConnection = async (uri: string): Promise<void> => {
+  const redis = await connectToRedis(uri);
+  redis.disconnect();
 };

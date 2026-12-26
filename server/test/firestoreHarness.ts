@@ -15,7 +15,7 @@ export interface IFirestorePair {
   source: Firestore;
   target: Firestore;
   sourceCredential: ServiceAccount;
-  copy: (selectedObjects?: string[]) => Promise<Job>;
+  copy: (selectedObjects?: string[], onStart?: (job: Job) => void) => Promise<Job>;
   /** Makes the target refuse one document while `run` is going. */
   refuseWrites: <T>(path: string, run: () => Promise<T>) => Promise<T>;
 }
@@ -57,8 +57,9 @@ export const withFirestorePair = async (use: (pair: IFirestorePair) => Promise<v
       target: target.firestore,
       sourceCredential: source.credential,
       refuseWrites,
-      copy: async (selectedObjects) => {
+      copy: async (selectedObjects, onStart) => {
         const job = createJob("copy", "firebase");
+        onStart?.(job);
         await runCopyMigration(job.id, "", "", source.credential, target.credential, "firestore", selectedObjects);
         return job;
       },

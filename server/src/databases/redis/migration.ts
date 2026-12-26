@@ -1,5 +1,5 @@
 import Redis from "ioredis";
-import { addLog, updateJob } from "../../lib/jobManager";
+import { addLog, failJob, getCancelSignal, updateJob } from "../../lib/jobManager";
 import { connectToRedis } from "./connection";
 import { IDumpedKey, readKeys, toRestoreTtl } from "./readKeys";
 
@@ -46,7 +46,7 @@ export const runCopyMigration = async (
     let copied = 0;
     let failed = 0;
     let firstReason = "";
-    for await (const { keys, progress } of readKeys(source, selectedObjects)) {
+    for await (const { keys, progress } of readKeys(source, selectedObjects, getCancelSignal(jobId))) {
       const failures = await restoreKeys(target, keys);
       for (const { key, reason } of failures) {
         if (failed === 0) firstReason = reason;
@@ -64,10 +64,7 @@ export const runCopyMigration = async (
     addLog(jobId, "Migration completed successfully!");
     updateJob(jobId, { status: "completed", progress: 100 });
   } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error("Redis migration failed:", error);
-    addLog(jobId, `Error: ${errorMessage}`);
-    updateJob(jobId, { status: "failed", error: errorMessage });
+    failJob(jobId, error);
   } finally {
     source?.disconnect();
     target?.disconnect();
