@@ -68,7 +68,7 @@ export function DocsPage() {
         </h1>
 
         <p className="mt-5 max-w-2xl text-lg text-[var(--landing-muted)]">
-          Practical, step-by-step walkthroughs for moving and backing up
+          Practical, step-by-step walkthroughs for moving and exporting
           MongoDB, PostgreSQL, MySQL, Redis, and Firebase databases — without
           installing a CLI or memorising flags.
         </p>

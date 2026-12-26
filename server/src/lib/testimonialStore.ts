@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { MongoClient, Collection, Document } from "mongodb";
 import { config } from "./config";
+import { logError } from "./logError";
 
 export interface ITestimonial {
   id: string;
@@ -30,7 +31,7 @@ const getMongoCollection = async (): Promise<Collection<Document> | null> => {
     }
     return mongoClient.db().collection("testimonials");
   } catch (err) {
-    console.error("MongoDB connection for testimonials failed:", err);
+    logError("MongoDB connection for testimonials failed", err);
     mongoClient = null; // Drop the broken client so the next call retries a fresh connection.
     return null;
   }
@@ -66,7 +67,7 @@ const loadTestimonials = async (): Promise<ITestimonial[]> => {
     lastFetchTime = now;
     return items;
   } catch (err) {
-    console.error("Failed to query testimonials from MongoDB:", err);
+    logError("Failed to query testimonials from MongoDB", err);
     return [];
   }
 };

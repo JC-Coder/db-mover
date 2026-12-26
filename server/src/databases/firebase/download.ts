@@ -6,6 +6,7 @@ import { assertDatabaseAccess } from "./connection";
 import { finalizeArchive } from "../../lib/archive";
 import { readCollection, selectRootCollections } from "./firestore";
 import { FirebaseMode, IInitializeApp, initializer } from "./helper";
+import { logError } from "../../lib/logError";
 
 export const runDownload = async (
   sourceUri: string,
@@ -37,7 +38,7 @@ export const runDownload = async (
       await downloadFirestore(client, archive, selectedObjects, signal);
     }
   } catch (error) {
-    console.log("Error during download:", error);
+    logError("Error during download", error);
     throw error;
   } finally {
     if (type === "rtdb") {

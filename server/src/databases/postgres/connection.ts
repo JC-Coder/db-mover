@@ -1,4 +1,5 @@
 import { Client, ClientConfig } from "pg";
+import { logError } from "../../lib/logError";
 
 export const quoteIdentifier = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 
@@ -17,7 +18,7 @@ export const createPostgresClient = (uri: string, config: ClientConfig = {}): Cl
   });
   // A dropped connection emits "error", which ends the whole process when nothing listens.
   // The running query still rejects, so the caller handles the failure.
-  client.on("error", (error) => console.error("PostgreSQL connection lost:", error.message));
+  client.on("error", (error) => logError("PostgreSQL connection lost", error));
   return client;
 };
 
