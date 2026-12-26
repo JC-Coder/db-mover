@@ -16,7 +16,7 @@ export const TWITTER_HANDLE = "@jc_coder1";
 export const DEFAULT_TITLE =
   "DB Mover | Database Migration Without the CLI Maze";
 export const DEFAULT_DESCRIPTION =
-  "Move or back up MongoDB, PostgreSQL, MySQL, and Redis databases through one simple open-source interface.";
+  "Copy or export MongoDB, PostgreSQL, MySQL, Redis, and Firebase databases through one simple open-source interface.";
 
 export type SitemapChangeFreq = "daily" | "weekly" | "monthly" | "yearly";
 
@@ -59,7 +59,7 @@ const APP_ROUTES: IStaticRoute[] = [
     path: "/select",
     title: "Select Your Database | DB Mover",
     description:
-      "Choose MongoDB, PostgreSQL, MySQL, Redis, or Firebase to start a copy or download a backup.",
+      "Choose MongoDB, PostgreSQL, MySQL, Redis, or Firebase to copy, export, or browse a database.",
     indexable: false,
     priority: 0.3,
     changefreq: "monthly",
@@ -88,7 +88,7 @@ const CONTENT_ROUTES: IStaticRoute[] = [
     path: "/docs",
     title: "Documentation & Guides | DB Mover",
     description:
-      "Step-by-step guides for migrating and backing up MongoDB, PostgreSQL, MySQL, Redis, and Firebase databases without the command line.",
+      "Step-by-step guides for migrating and exporting MongoDB, PostgreSQL, MySQL, Redis, and Firebase databases without the command line.",
     indexable: true,
     priority: 0.9,
     changefreq: "weekly",
@@ -107,11 +107,11 @@ const CONTENT_ROUTES: IStaticRoute[] = [
     path: "/privacy",
     title: "Privacy Policy | DB Mover",
     description:
-      "Understand how DB Mover processes database connections in volatile memory, purges temporary backup archives after 24 hours, and ensures zero persistent credential storage.",
+      "What DB Mover does with your connection strings and data, how long exports are kept, what telemetry it sends, and which outside services its pages load.",
     indexable: true,
     priority: 0.5,
     changefreq: "monthly",
-    lastmod: "2026-08-23",
+    lastmod: "2026-12-26",
   },
 ];
 
@@ -172,7 +172,7 @@ export const getAppRouteSeo = (pathname: string): IPageSeo | undefined => {
   if (pathname.startsWith("/config/")) {
     return noindexSeo(
       "Configure Your Migration | DB Mover",
-      "Paste your source and target connection strings to copy or back up your database.",
+      "Paste your source and target connection strings to copy or export your database.",
       pathname,
     );
   }
@@ -252,7 +252,7 @@ export const softwareApplicationJsonLd = (): string =>
     },
     featureList: [
       "Copy a database to another server of the same engine",
-      "Download a compressed backup archive",
+      "Download the data as a zip of JSON files",
       "Browse database contents read-only",
       "Live streaming migration progress logs",
       "Supports MongoDB, PostgreSQL, MySQL, Redis, and Firebase",

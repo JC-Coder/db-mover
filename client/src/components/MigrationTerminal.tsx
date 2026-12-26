@@ -130,7 +130,7 @@ export function MigrationTerminal({
               {status === 'pending' && isConnected && !isCancelling && (isDownload ? 'Preparing export…' : 'Starting up…')}
               {status === 'running' && isConnected && !isCancelling && (isDownload ? 'Exporting database to a compressed archive.' : 'Your data is being transferred.')}
               {status === 'cancelled' && (isDownload ? 'The export was cancelled and its archive was deleted.' : 'The copy was cancelled, so the destination is incomplete. Check the logs for what was already copied.')}
-              {status === 'completed' && (isDownload ? 'Export completed! Your backup archive is ready.' : leftOut.length > 0 ? 'Your data was copied, but some things were left out. See the list below.' : 'All done. Your data has been transferred successfully.')}
+              {status === 'completed' && (isDownload ? 'Export completed! Your zip file is ready.' : leftOut.length > 0 ? 'Your data was copied, but some things were left out. See the list below.' : 'All done. Your data has been transferred successfully.')}
               {status === 'failed' && 'Something went wrong. Check the logs below and retry.'}
             </p>
           </div>

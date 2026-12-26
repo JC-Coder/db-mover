@@ -40,7 +40,7 @@ export function ConfigPage() {
 				});
 
 			toast.success('Migration started', {
-				description: 'Your data is being transferred securely.',
+				description: 'Follow its progress here.',
 			});
 			navigate(`/migration/${jobId}`);
 		} catch (err: unknown) {

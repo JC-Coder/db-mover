@@ -37,7 +37,7 @@ export interface IGuide {
   faqs: IGuideFaq[];
 }
 
-const LAST_UPDATED = "2026-08-14";
+const LAST_UPDATED = "2026-12-26";
 
 export const GUIDES: IGuide[] = [
   {
@@ -67,7 +67,7 @@ export const GUIDES: IGuide[] = [
       {
         heading: "Copy the database step by step",
         body: [
-          "The whole flow is three screens. Nothing is stored between sessions — credentials live only in the browser tab for the length of the job.",
+          "The whole flow is three screens. Your browser keeps the connection strings until you close the tab, so you can retry a job. The server uses them for the job and does not save them.",
         ],
         steps: [
           "Open DB Mover and pick MongoDB as your engine.",
@@ -77,16 +77,16 @@ export const GUIDES: IGuide[] = [
         ],
       },
       {
-        heading: "Take a backup first instead",
+        heading: "Export the documents instead",
         body: [
-          "If you only want a snapshot before a risky schema change, skip the target URI entirely. Choose Download on the same screen and DB Mover streams a compressed archive of the source data straight to your machine.",
-          "This is the fastest way to get a rollback point when you are about to run a migration script you are not fully sure about.",
+          "If you only want a copy of the data as files, you do not need a target. Choose Download on the same screen, and when the export is ready you get a zip with one JSON file per collection.",
+          "The files are in MongoDB Extended JSON, which mongoimport reads back with every type intact. Indexes and collection settings are not in the export, and DB Mover does not load an export back for you.",
         ],
       },
       {
         heading: "What gets copied",
         body: [
-          "Collections and their documents are copied to the target database with their structure intact. DB Mover copies between databases of the same engine — MongoDB to MongoDB — rather than translating between engines.",
+          "Collections are copied with their documents, indexes and settings, and views are copied too. If a collection already exists on the target, its documents stay, and a source document with the same _id is skipped and counted in the log. DB Mover copies between databases of the same engine — MongoDB to MongoDB — rather than translating between engines.",
           "Large collections stream rather than loading into memory, so the limiting factor is usually network throughput between the two clusters rather than the size of the data.",
         ],
       },
@@ -100,7 +100,7 @@ export const GUIDES: IGuide[] = [
       {
         question: "Are my MongoDB credentials stored anywhere?",
         answer:
-          "Connection strings are used for the duration of the job and are not persisted to a database. If you would rather they never leave your infrastructure at all, DB Mover is open source and can be self-hosted with Docker.",
+          "The server uses connection strings for the job and does not save them. Your browser tab keeps them until you close it. If you would rather they never leave your infrastructure at all, DB Mover is open source and can be self-hosted with Docker.",
       },
       {
         question: "Can I migrate MongoDB to PostgreSQL with this?",
@@ -114,7 +114,7 @@ export const GUIDES: IGuide[] = [
     title: "Migrate a PostgreSQL Database Without pg_dump | DB Mover",
     h1: "How to migrate a PostgreSQL database without pg_dump",
     description:
-      "Copy a PostgreSQL database between servers through a browser form. Schema preserved, live progress logs, no pg_dump or pg_restore flags to look up.",
+      "Copy a PostgreSQL database between servers through a browser form. Tables, views, functions and triggers included, with no pg_dump or pg_restore flags to look up.",
     intro:
       "pg_dump is excellent and also genuinely hard to remember. Custom format or plain? Does the version of pg_restore on this machine match the server? DB Mover skips the question — paste a source URI, paste a target URI, and watch the copy run.",
     engineLabel: "PostgreSQL",
@@ -127,6 +127,7 @@ export const GUIDES: IGuide[] = [
         body: [
           "A PostgreSQL connection URI for the source database, and a second one for the target. The target database should already exist — DB Mover writes into it rather than creating the server-side database for you.",
           "Managed providers such as Neon, Supabase, and Amazon RDS all hand you a URI in this shape. If yours requires TLS, keep the sslmode parameter on the end of the string.",
+          "Use a direct connection for the target rather than a transaction-mode pooler, such as port 6543 on Supabase.",
         ],
         code: {
           label: "A PostgreSQL connection URI looks like this",
@@ -136,13 +137,15 @@ export const GUIDES: IGuide[] = [
       {
         heading: "Copy the database step by step",
         body: [
-          "The form checks the shape of each URI before it submits, so an obviously malformed string is caught up front. A URI that is well-formed but wrong — bad password, unreachable host — surfaces as an error in the live log once the job starts.",
+          "Use Test both connections before you start. It connects to the source and the target, and tells you why if one of them fails, for example a wrong password or an unreachable host.",
+          "Tables, views and functions on the target that have the same name as one in the source are deleted and created again. DB Mover lists them and asks you to confirm before it starts.",
         ],
         steps: [
           "Open DB Mover and pick PostgreSQL as your engine.",
-          "Paste the source URI, then the target URI.",
-          "Choose Copy rather than Download, since you are writing to a target.",
-          "Start the job and follow the live log output until it completes.",
+          "Choose Copy, then paste the source URI and the target URI.",
+          "Test both connections.",
+          "Start the job, check the list of what will be replaced, and confirm.",
+          "Follow the live log until it completes, then read the list of anything that was left out.",
         ],
       },
       {
@@ -153,9 +156,10 @@ export const GUIDES: IGuide[] = [
         ],
       },
       {
-        heading: "Backups before schema changes",
+        heading: "Export the rows before a change",
         body: [
-          "Leave the target URI blank and pick Download instead of Copy to get a compressed archive of the source database. It is the one-click equivalent of taking a dump before you run a migration, and it is the cheapest insurance available before a destructive change.",
+          "Pick Download instead of Copy to get a zip with one JSON file per table. It holds the rows only, without table definitions, indexes, views or functions, and DB Mover does not load it back for you.",
+          "For something you can restore, copy the database into an empty one with DB Mover, or use pg_dump.",
         ],
       },
     ],
@@ -205,6 +209,7 @@ export const GUIDES: IGuide[] = [
         heading: "Copy the database step by step",
         body: [
           "The flow is identical to every other engine in DB Mover, which is the point — you do not relearn a tool each time you change database.",
+          "Tables, views and routines on the target that have the same name as one in the source are deleted and created again. DB Mover lists them and asks you to confirm before it starts.",
         ],
         steps: [
           "Open DB Mover and pick MySQL as your engine.",
@@ -221,9 +226,9 @@ export const GUIDES: IGuide[] = [
         ],
       },
       {
-        heading: "Download a backup instead",
+        heading: "Download the rows instead",
         body: [
-          "Skip the target URI and choose Download to pull a compressed archive of the source database to your machine. Useful before a schema migration, and useful for handing a dataset to a teammate who does not have database access.",
+          "Choose Download to get a zip with one JSON file per table. It is useful for handing a dataset to a teammate who does not have database access. It holds the rows only, without table definitions, and DB Mover does not load it back for you.",
         ],
       },
     ],
@@ -277,7 +282,7 @@ export const GUIDES: IGuide[] = [
       {
         heading: "Copy the instance step by step",
         body: [
-          "Redis has no schema to preserve, so the copy is a straight key-space transfer.",
+          "Redis has no schema to preserve, so the copy is a straight key-space transfer. A key that already exists on the target is overwritten, and other keys on the target stay.",
         ],
         steps: [
           "Open DB Mover and pick Redis as your engine.",
@@ -334,7 +339,7 @@ export const GUIDES: IGuide[] = [
       {
         heading: "Export step by step",
         body: [
-          "The credentials are used for the duration of the job and are not persisted to a database.",
+          "The server uses the credentials for the job and does not save them. Your browser tab keeps them until you close it.",
         ],
         steps: [
           "Open DB Mover and pick Firebase as your engine.",
@@ -361,12 +366,12 @@ export const GUIDES: IGuide[] = [
       {
         question: "Is a Cloud Storage bucket required?",
         answer:
-          "No. Unlike the official managed export, the archive is streamed straight to you rather than written to a bucket you have to create and then clean up.",
+          "No, you do not need a bucket of your own. The server keeps the archive for a short time so you can download it, 2 hours by default, and then deletes it.",
       },
       {
         question: "Why export at all?",
         answer:
-          "Three reasons come up repeatedly: an offline snapshot before a large data model change, an audit or data portability request, and seeding a local development environment with realistic data instead of fixtures.",
+          "Three reasons come up repeatedly: an offline copy before a large data model change, an audit or data portability request, and seeding a local development environment with realistic data instead of fixtures.",
       },
       {
         question: "How should I handle the service account key safely?",
@@ -377,14 +382,14 @@ export const GUIDES: IGuide[] = [
   },
   {
     slug: "backup-database-without-cli",
-    title: "How to Back Up a Database Without the Command Line | DB Mover",
-    h1: "How to back up a database without the command line",
+    title: "How to Export a Database Without the Command Line | DB Mover",
+    h1: "How to export a database without the command line",
     description:
-      "Take a downloadable snapshot of MongoDB, PostgreSQL, MySQL, Redis, or Firebase from a browser form — no CLI tools to install, no flags to look up.",
+      "Download the data in MongoDB, PostgreSQL, MySQL, Redis, or Firebase from a browser form — no CLI tools to install, no flags to look up.",
     intro:
-      "Every database engine has its own backup command, its own flags, and its own way of failing quietly. If you work across more than one engine, that is a lot of syntax to keep loaded in your head for something you might do twice a month.",
+      "Every database engine has its own export command, its own flags, and its own way of failing quietly. If you work across more than one engine, that is a lot of syntax to keep loaded in your head for something you might do twice a month.",
     engineLabel: "All engines",
-    ctaHeading: "Back up your own database",
+    ctaHeading: "Export your own database",
     readMinutes: 4,
     updated: LAST_UPDATED,
     sections: [
@@ -392,26 +397,27 @@ export const GUIDES: IGuide[] = [
         heading: "One flow for five engines",
         body: [
           "DB Mover supports MongoDB, PostgreSQL, MySQL, Redis, and Firebase behind a single interface. The screens are the same regardless of which one you pick, so the thing you learn once applies everywhere.",
-          "For a backup, fill in the source details, choose Download, and you get a compressed archive of the source data.",
+          "For an export, fill in the source details, choose Download, and you get a zip of the source data as JSON files.",
         ],
       },
       {
-        heading: "Take a backup step by step",
+        heading: "Export step by step",
         body: [
-          "This is the fastest path from an idle browser tab to a snapshot sitting on your machine.",
+          "You only need the connection details of the source database.",
         ],
         steps: [
           "Open DB Mover and pick your database engine.",
-          "Paste the connection string for the database you want to back up.",
           "Choose Download rather than Copy.",
-          "Start the job and save the archive when the log reports completion.",
+          "Paste the connection string for the database you want to export.",
+          "Start the job, then click Download .zip when it is ready. The link works for 2 hours by default.",
         ],
       },
       {
-        heading: "When a manual backup is the right tool",
+        heading: "What an export can and cannot do",
         body: [
-          "A manual snapshot is not a replacement for scheduled, automated, tested backups — if you are running anything in production, you need those regardless.",
-          "What a manual snapshot is good for is the moment right before you do something irreversible: a schema migration, a bulk update script, a data cleanup, or a handoff to another team. It takes under a minute and it is the difference between a bad afternoon and a very bad week.",
+          "An export holds your data: rows, documents or keys. It does not hold table definitions, indexes, views or functions, and DB Mover cannot load it back into a database yet.",
+          "It is good for keeping a copy of the values before a bulk update, handing data to another team, or loading it into your own scripts. For something you can switch back to, use Copy to put the database into an empty one of the same engine.",
+          "If you are running anything in production, you still need scheduled, automated, tested backups.",
         ],
       },
       {
@@ -423,19 +429,19 @@ export const GUIDES: IGuide[] = [
     ],
     faqs: [
       {
-        question: "Which databases can I back up this way?",
+        question: "Which databases can I export this way?",
         answer:
           "MongoDB, PostgreSQL, MySQL, Redis, and Firebase are all supported through the same interface.",
       },
       {
         question: "Is this a replacement for automated backups?",
         answer:
-          "No. It covers on-demand snapshots before risky changes. Scheduled, monitored, restore-tested backups are still required for anything in production.",
+          "No. It gives you the data on demand, without the structure around it. Scheduled, monitored, restore-tested backups are still required for anything in production.",
       },
       {
         question: "Does DB Mover keep a copy of my data?",
         answer:
-          "The archive is streamed to you rather than retained. If you would prefer the data never transits third-party infrastructure at all, self-host the project.",
+          "Only for a short time. An export is stored so you can download it, on Cloudflare R2 for the hosted app, and deleted within an hour of its link expiring, which takes 2 hours by default. A copy goes from one database to the other and is not stored. If your data cannot pass through our servers at all, self-host the project.",
       },
     ],
   },
