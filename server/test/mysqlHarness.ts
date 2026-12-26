@@ -4,9 +4,9 @@ import mysql from "mysql2/promise";
 import { runCopyMigration } from "../src/databases/mysql/migration";
 import { createJob, Job } from "../src/lib/jobManager";
 
-const SOURCE_SERVER =
+export const SOURCE_SERVER =
   process.env.TEST_MYSQL_SOURCE_URL || "mysql://root:dbmover@127.0.0.1:3316";
-const TARGET_SERVER =
+export const TARGET_SERVER =
   process.env.TEST_MYSQL_TARGET_URL || "mysql://root:dbmover@127.0.0.1:3317";
 
 export const execute = async (uri: string, sql: string): Promise<mysql.RowDataPacket[]> => {
@@ -21,6 +21,16 @@ export const execute = async (uri: string, sql: string): Promise<mysql.RowDataPa
 
 export const scalar = async (uri: string, sql: string): Promise<unknown> =>
   Object.values((await execute(uri, sql))[0] ?? {})[0];
+
+export const runCopy = async (
+  sourceUri: string,
+  targetUri: string,
+  selectedObjects?: string[],
+): Promise<Job> => {
+  const job = createJob("copy", "mysql");
+  await runCopyMigration(job.id, sourceUri, targetUri, selectedObjects);
+  return job;
+};
 
 /** Ends every other session using the database, as a server restart or idle timeout would. */
 export const dropConnections = async (uri: string): Promise<void> => {
@@ -42,12 +52,14 @@ export interface IMysqlDatabasePair {
 export const withMysqlDatabasePair = async (
   seedSql: string,
   use: (pair: IMysqlDatabasePair) => Promise<void>,
+  options: { differentTargetName?: boolean } = {},
 ): Promise<void> => {
   const name = `dbmover_test_${randomUUID().replace(/-/g, "")}`;
+  const targetName = options.differentTargetName ? `${name}_target` : name;
   const sourceUri = `${SOURCE_SERVER}/${name}`;
-  const targetUri = `${TARGET_SERVER}/${name}`;
+  const targetUri = `${TARGET_SERVER}/${targetName}`;
   await execute(SOURCE_SERVER, `CREATE DATABASE ${name}`);
-  await execute(TARGET_SERVER, `CREATE DATABASE ${name}`);
+  await execute(TARGET_SERVER, `CREATE DATABASE ${targetName}`);
   try {
     await execute(sourceUri, seedSql);
     await use({
@@ -61,6 +73,6 @@ export const withMysqlDatabasePair = async (
     });
   } finally {
     await execute(SOURCE_SERVER, `DROP DATABASE IF EXISTS ${name}`);
-    await execute(TARGET_SERVER, `DROP DATABASE IF EXISTS ${name}`);
+    await execute(TARGET_SERVER, `DROP DATABASE IF EXISTS ${targetName}`);
   }
 };

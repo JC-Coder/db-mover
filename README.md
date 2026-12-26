@@ -71,6 +71,13 @@ sequenceDiagram
     Client->>User: Display success
 ```
 
+PostgreSQL and MySQL copies bring the structure along with the rows, all read from the same moment:
+
+- **PostgreSQL**: every schema, with tables (partitioned ones stay partitioned), indexes, constraints, sequences, custom types, extensions, views, functions, triggers and row-level security policies.
+- **MySQL**: tables, views, functions, procedures and triggers. The objects belong to the target user you connect with, and scheduled events are not copied. Tables that are not InnoDB may be read a moment apart from the rest.
+
+Not copied: comments, owners, table permissions, and the schemas Supabase manages (`auth`, `storage` and others). When a copy ends, it lists anything it found in the source and left out.
+
 ### Instant backup download
 
 Grab a compressed zip of your entire database with one click. The app streams the file directly to your browser, no intermediate storage needed.

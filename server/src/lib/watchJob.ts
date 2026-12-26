@@ -33,6 +33,7 @@ export async function* watchJob(job: Job, signal: AbortSignal): AsyncGenerator<s
         downloadUrl: job.downloadUrl,
         downloadExpiry: job.downloadExpiry,
         fileSizeBytes: job.fileSizeBytes,
+        leftOut: job.leftOut,
         error: job.error,
       });
       if (isFinished) return;

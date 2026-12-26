@@ -6,6 +6,11 @@ import { runDownload } from "../src/databases/postgres/download";
 import { runCopyMigration } from "../src/databases/postgres/migration";
 import { createJob } from "../src/lib/jobManager";
 
+// Custom operators are not copied, so anything that uses this one cannot be created.
+const UNCOPIED_OPERATOR = `
+  CREATE FUNCTION plus(int, int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1 + $2';
+  CREATE OPERATOR <+> (FUNCTION = plus, LEFTARG = int, RIGHTARG = int);`;
+
 test("copies GENERATED ALWAYS identity values", () =>
   withDatabasePair(
     `CREATE TABLE t (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v text);
@@ -130,9 +135,9 @@ test("copies tables larger than one batch without losing or repeating rows", () 
 test("keeps copying other tables after one fails part-way", () =>
   withDatabasePair(
     `CREATE TABLE a_bad (v text); INSERT INTO a_bad SELECT repeat('x', 200) FROM generate_series(1, 50000);
-     CREATE FUNCTION boom(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+     ${UNCOPIED_OPERATOR}
      CREATE TABLE b_good (id int PRIMARY KEY, v text); INSERT INTO b_good VALUES (1, 'x');
-     CREATE TABLE a_missing_function (id int DEFAULT boom(1));`,
+     CREATE TABLE a_missing_operator (id int DEFAULT 1 <+> 1);`,
     async ({ copy, targetUri }) => {
       // Rejects the data itself, so the source is still sending rows when the target fails.
       await execute(
@@ -148,32 +153,17 @@ test("keeps copying other tables after one fails part-way", () =>
       const job = await copy();
       assert.equal(job.status, "failed");
       assert.match(job.error ?? "", /a_bad/);
-      assert.match(job.error ?? "", /a_missing_function/);
+      assert.match(job.error ?? "", /a_missing_operator/);
       assert.equal(await scalar(targetUri, "SELECT v FROM b_good"), "x");
-    },
-  ));
-
-test("warns that partitioned tables become plain tables", () =>
-  withDatabasePair(
-    `CREATE TABLE events (id int, d date) PARTITION BY RANGE (d);
-     CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
-     CREATE TABLE plain (id int);`,
-    async ({ copy }) => {
-      const job = await copy();
-      const warnings = job.logs.filter((line) => /partition/i.test(line));
-      assert.equal(warnings.length, 1);
-      assert.match(warnings[0], /^Warning: .*\bevents\b/);
-      assert.doesNotMatch(warnings[0], /plain,/);
     },
   ));
 
 test("reports indexes that could not be created", () =>
   withDatabasePair(
-    `CREATE FUNCTION shout(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT upper($1)';
-     CREATE TABLE t (v text); CREATE INDEX t_shout ON t (shout(v));`,
+    `${UNCOPIED_OPERATOR} CREATE TABLE t (v int); CREATE INDEX t_odd ON t ((v <+> v));`,
     async ({ copy }) => {
       const job = await copy();
-      assert.ok(job.logs.some((line) => /^Warning: .*t_shout/.test(line)), job.logs.join("\n"));
+      assert.ok(job.logs.some((line) => /^Warning: .*t_odd/.test(line)), job.logs.join("\n"));
     },
   ));
 
@@ -267,13 +257,12 @@ test("keeps a table locked and warns when a policy cannot be recreated", () =>
   withDatabasePair(
     `CREATE TABLE t (id int); INSERT INTO t VALUES (1);
      ALTER TABLE t ENABLE ROW LEVEL SECURITY;
-     CREATE SCHEMA helpers; CREATE FUNCTION helpers.allowed() RETURNS boolean LANGUAGE sql AS 'SELECT true';
-     CREATE POLICY needs_helper ON t USING (helpers.allowed());`,
+     ${UNCOPIED_OPERATOR} CREATE POLICY needs_operator ON t USING (id <+> 1 = 2);`,
     async ({ copy, targetUri }) => {
       const job = await copy();
       assert.equal(job.status, "completed", job.error);
       assert.equal(await scalar(targetUri, "SELECT relrowsecurity FROM pg_class WHERE oid = 't'::regclass"), true);
-      assert.ok(job.logs.some((line) => /^Warning: .*needs_helper/.test(line)), job.logs.join("\n"));
+      assert.ok(job.logs.some((line) => /^Warning: .*needs_operator/.test(line)), job.logs.join("\n"));
     },
   ));
 

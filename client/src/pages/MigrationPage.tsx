@@ -62,6 +62,7 @@ export function MigrationPage() {
   const [downloadUrl, setDownloadUrl] = useState<string | undefined>(undefined);
   const [downloadExpiry, setDownloadExpiry] = useState<string | undefined>(undefined);
   const [fileSizeBytes, setFileSizeBytes] = useState<number | undefined>(undefined);
+  const [leftOut, setLeftOut] = useState<string[]>([]);
   const [stats, setStats] = useState({
     collections: 0,
     documents: 0,
@@ -163,6 +164,7 @@ export function MigrationPage() {
         if (data.downloadUrl) setDownloadUrl(data.downloadUrl);
         if (data.downloadExpiry) setDownloadExpiry(data.downloadExpiry);
         if (data.fileSizeBytes !== undefined) setFileSizeBytes(data.fileSizeBytes);
+        if (Array.isArray(data.leftOut)) setLeftOut(data.leftOut);
         if (data.stats) setStats(data.stats);
 
         if (data.status === "completed" || data.status === "failed") {
@@ -215,6 +217,7 @@ export function MigrationPage() {
         downloadUrl={downloadUrl}
         downloadExpiry={downloadExpiry}
         fileSizeBytes={fileSizeBytes}
+        leftOut={leftOut}
         stats={stats}
         onRetry={status === "failed" ? handleRetry : undefined}
       />
