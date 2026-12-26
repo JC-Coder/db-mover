@@ -133,8 +133,8 @@ export function PrivacyPolicyPage() {
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
                   <strong>On the server:</strong> Credentials are kept in memory while a
-                  job or request uses them. They are not written to disk or to a
-                  database.
+                  job or request uses them. They are not written to a file, a database
+                  or the server log.
                 </span>
               </li>
               <li className="flex items-start gap-2">
@@ -156,7 +156,9 @@ export function PrivacyPolicyPage() {
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  <strong>Encrypted connections:</strong> dbmover.cloud uses HTTPS.
+                  <strong>Encrypted connections:</strong> dbmover.cloud uses HTTPS and runs
+                  behind Cloudflare, so what you send and what you see passes through
+                  Cloudflare on its way.
                   Use TLS-enabled database connection strings to encrypt traffic between
                   DB Mover and your source or target database.
                 </span>
@@ -364,9 +366,25 @@ export function PrivacyPolicyPage() {
               7. Security Inquiries & Contact
             </h2>
             <p className="text-sm text-[var(--landing-muted)]">
-              If you have any questions about this Privacy Policy, data handling, or
-              wish to report a security vulnerability, please contact us via GitHub
-              Issues or our community channels.
+              Ask questions about this page or about data handling in{" "}
+              <a
+                href="https://github.com/JC-Coder/db-mover/issues"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[var(--landing-accent)] underline hover:opacity-80"
+              >
+                GitHub Issues
+              </a>
+              . Issues are public, so please{" "}
+              <a
+                href="https://github.com/JC-Coder/db-mover/security/advisories/new"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[var(--landing-accent)] underline hover:opacity-80"
+              >
+                report a security problem privately
+              </a>{" "}
+              instead.
             </p>
           </section>
         </div>

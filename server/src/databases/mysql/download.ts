@@ -2,6 +2,7 @@ import mysql from "mysql2/promise";
 import archiver from "archiver";
 import { appendJsonRows, finalizeArchive } from "../../lib/archive";
 import { abandonConnection, connectToMysql, isFatalError, startSnapshot, streamRows } from "./connection";
+import { logError } from "../../lib/logError";
 
 const getDbName = (uri: string): string => {
   try {
@@ -46,7 +47,7 @@ export const runDownload = async (
       await startSnapshot(connection);
     } catch (error) {
       if (isFatalError(error)) throw error;
-      console.warn("Could not read the export as of a single moment:", (error as Error).message);
+      logError("Could not read the export as of a single moment", error);
     }
 
     // Get list of tables
@@ -84,7 +85,7 @@ export const runDownload = async (
     await finalizeArchive(archive);
     await connection.end();
   } catch (e) {
-    console.error("Download error:", e);
+    logError("Download error", e);
     // The adapter destroys the archive. A clean end() would wait for rows nobody reads.
     if (connection) abandonConnection(connection);
     throw e;

@@ -24,6 +24,7 @@ import { config } from "./lib/config";
 import { unlessAborted } from "./lib/abort";
 import { addLog, cancelJob, createJob, failJob, getJob, updateJob } from "./lib/jobManager";
 import { describeConnectionFailure, getSafeOperationError } from "./lib/operationErrors";
+import { logError } from "./lib/logError";
 import { PRIVATE_ADDRESS_MESSAGE, withPublicNetworkOnly } from "./lib/privateNetwork";
 import { createRateLimiter, rateLimit } from "./lib/rateLimit";
 import { watchJob } from "./lib/watchJob";
@@ -51,8 +52,11 @@ import {
 } from "./lib/testimonialStore";
 
 // Handle unhandled rejections to prevent process crash
-process.on("unhandledRejection", (reason, promise) => {
-  console.error("Unhandled Rejection at:", promise, "reason:", reason);
+process.on("unhandledRejection", (reason) => logError("Unhandled rejection", reason));
+// Node would print the whole error before it exits.
+process.on("uncaughtException", (error) => {
+  logError("Uncaught exception", error);
+  process.exit(1);
 });
 
 const app = new Hono();
@@ -563,7 +567,7 @@ app.post("/api/testimonials", async (c) => {
 
     return c.json({ success: true, testimonial: created }, 201);
   } catch (error) {
-    console.error("Failed to process testimonial submission:", error);
+    logError("Failed to process testimonial submission", error);
     if (error instanceof Error && error.message === "Testimonial storage is currently unavailable.") {
       return c.json({ success: false, message: error.message }, 503);
     }
@@ -597,7 +601,7 @@ app.post("/api/migrate/verify", async (c) => {
       return c.json({ success: false, message: error.message }, error.status);
     }
     const failure = describeConnectionFailure(error);
-    console.error("Connection test failed:", failure.errorCode);
+    logError("Connection test failed", error);
     return c.json({ success: false, ...failure });
   }
 });
@@ -646,7 +650,7 @@ app.post("/api/browser/schema", async (c) => {
       return c.json({ error: PRIVATE_ADDRESS_MESSAGE }, 400);
     }
 
-    console.error("Browser schema error:", error);
+    logError("Browser schema error", error);
     return c.json({ error: getSafeOperationError(error) }, 500);
   }
 });
@@ -665,7 +669,7 @@ app.post("/api/browser/preview", async (c) => {
       return c.json({ error: PRIVATE_ADDRESS_MESSAGE }, 400);
     }
 
-    console.error("Browser preview error:", error);
+    logError("Browser preview error", error);
     return c.json({ error: "Failed to preview database object" }, 500);
   }
 });
@@ -677,7 +681,7 @@ app.post("/api/migrate/replaced-objects", async (c) => {
     if (error instanceof BrowserServiceError) {
       return c.json({ error: error.message }, error.status);
     }
-    console.error("Replaced objects check failed:", classifyTelemetryError(error));
+    logError("Replaced objects check failed", error);
     return c.json({ error: "Could not check the target for existing data" }, 500);
   }
 });

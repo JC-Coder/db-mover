@@ -57,8 +57,9 @@ The Firestore tests only run when `TEST_FIRESTORE_HOST` is set. See [TESTING.md]
 - Interface names start with `I`. Some older ones do not, but new ones must.
 - Look for an existing helper before writing a new one.
 - Test a change to an engine against a real database, in `server/test/`.
-- Never write credentials to disk, logs or telemetry. Driver errors can contain a connection string, so
-  use `getSafeOperationError` or `describeConnectionFailure` instead of the raw message.
+- Never write credentials to disk, logs or telemetry. Driver errors can contain a connection string or a
+  value from the user's data, so log them with `logError`, and answer requests with
+  `getSafeOperationError` or `describeConnectionFailure`.
 - Telemetry sends an error code and never the error text. A new event or field also has to be added to
   the lists in `src/index.ts`.
 - Load scripts from other sites with `loadThirdPartyScript`, which keeps them away from credentials.

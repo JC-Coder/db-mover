@@ -1,6 +1,7 @@
 import { EventEmitter } from "events";
 import { randomUUID } from "crypto";
 import { classifyTelemetryError, trackEvent, TelemetryDeployment, TelemetryErrorCode } from "./telemetry";
+import { logError } from "./logError";
 
 export interface IJobStats {
   collections?: number; // For MongoDB
@@ -179,7 +180,7 @@ export const failJob = (
     updateJob(id, { status: "cancelled" });
     return;
   }
-  console.error("Job failed:", message);
+  logError("Job failed", error);
   addLog(id, `Error: ${message}`);
   updateJob(id, { status: "failed", error: message, errorCode: classifyTelemetryError(error) });
 };

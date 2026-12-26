@@ -7,6 +7,7 @@ import { displayName, qualify } from './names';
 import { readSkippedSchemas } from './skippedSchemas';
 import { closeQuietly, openSource } from './source';
 import { readsOwnRowsOnly, readTables, selectTables } from './tables';
+import { logError } from "../../lib/logError";
 
 const DATE_TYPES = new Set([1082, 1114, 1184]);
 const DATE_ARRAY_TYPES = new Set([1182, 1115, 1185]);
@@ -63,7 +64,7 @@ export const runDownload = async (
 
     await finalizeArchive(archive);
   } catch (e) {
-    console.error('Download error:', e);
+    logError("Download error", e);
     // Don't destroy archive here - let the adapter handle it
     // Just ensure client is closed
     throw e;
