@@ -7,7 +7,7 @@ import {
 } from "firebase-admin/firestore";
 import { unlessAborted } from "../../lib/abort";
 import { addLog, failJob, getCancelSignal, updateJob } from "../../lib/jobManager";
-import { assertDatabaseExists } from "./connection";
+import { assertDatabaseAccess } from "./connection";
 import { readCollection, retargetReferences, selectRootCollections } from "./firestore";
 import { FirebaseMode, IInitializeApp, initializer } from "./helper";
 import { Database } from "firebase-admin/database";
@@ -181,7 +181,7 @@ export const runCopyMigration = async (
     // 1. Connect
     if (type === "rtdb") {
       addLog(jobId, "Connecting to source database...");
-      await assertDatabaseExists(sourceUri);
+      await assertDatabaseAccess(sourceUri, sourceCredent);
       sourceClient = initializer({
         url: sourceUri,
         type: type as FirebaseMode,
@@ -193,7 +193,7 @@ export const runCopyMigration = async (
       if (!sourceDb) throw new Error("DB not initialized");
       addLog(jobId, "Connected to source.");
       addLog(jobId, "Connecting to target database...");
-      await assertDatabaseExists(targetUri);
+      await assertDatabaseAccess(targetUri, targetCredent);
       targetClient = initializer({
         url: targetUri,
         type: type as FirebaseMode,

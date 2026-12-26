@@ -49,7 +49,12 @@ test("postgres: cancelling stops inside a table and leaves the other target tabl
       assertCancelled(job);
       assert.equal(await scalar(targetUri, "SELECT count(*)::int FROM a"), 0);
       assert.ok(!job.logs.includes("Copied 1 rows from table: b"));
-      const left = await scalar(sourceUri, "SELECT count(*)::int FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' AND pid <> pg_backend_pid()");
+      // The server notices a closed connection a moment later.
+      let left = 1;
+      for (let tries = 0; left > 0 && tries < 50; tries += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        left = Number(await scalar(sourceUri, "SELECT count(*)::int FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' AND pid <> pg_backend_pid()"));
+      }
       assert.equal(left, 0);
       // The key can only come back when the table it points at was finished, and is reported otherwise.
       assert.ok(job.logs.some((line) => /Left out: foreign key keep_me/.test(line)), job.logs.join("\n"));

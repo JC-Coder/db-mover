@@ -2,7 +2,7 @@ import { ServiceAccount } from "firebase-admin/app";
 import { CollectionReference } from "firebase-admin/firestore";
 import archiver from "archiver";
 import { unlessAborted } from "../../lib/abort";
-import { assertDatabaseExists } from "./connection";
+import { assertDatabaseAccess } from "./connection";
 import { finalizeArchive } from "../../lib/archive";
 import { readCollection, selectRootCollections } from "./firestore";
 import { FirebaseMode, IInitializeApp, initializer } from "./helper";
@@ -21,7 +21,7 @@ export const runDownload = async (
     throw new Error(`Unsupported Firebase mode "${type}". Expected "rtdb" or "firestore".`);
   }
 
-  if (type === "rtdb") await assertDatabaseExists(sourceUri);
+  if (type === "rtdb") await assertDatabaseAccess(sourceUri, credent);
 
   const client = initializer({
     url: sourceUri,
