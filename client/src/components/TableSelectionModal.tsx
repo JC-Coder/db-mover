@@ -52,17 +52,20 @@ const getObjectLabel = (type: string): string => {
   }
 };
 
-// The Postgres migration and export paths only handle the public schema, so anything
-// else stays visible in the Data Browser but cannot be picked for a transfer.
-const getSelectableObjects = (dbType: string, objects: IBrowserObject[]): IBrowserObject[] =>
-  dbType === "postgres"
-    ? objects.filter((obj) => !obj.schema || obj.schema === "public")
-    : objects;
+const getSelectableObjects = (objects: IBrowserObject[]): IBrowserObject[] =>
+  objects.filter((obj) => obj.transferable !== false);
 
-// MongoDB collection names are only unique within a database and a transfer can span
-// several, so the value sent to the server has to carry the database too.
-const getObjectValue = (dbType: string, obj: IBrowserObject): string =>
-  dbType === "mongodb" && obj.database ? `${obj.database}.${obj.name}` : obj.name;
+// Names are only unique within a MongoDB database or a Postgres schema and a transfer can
+// span several, so the value sent to the server has to carry that too.
+const getObjectValue = (dbType: string, obj: IBrowserObject): string => {
+  if (dbType === "mongodb" && obj.database) return `${obj.database}.${obj.name}`;
+  if (dbType === "postgres" && obj.schema && (obj.schema !== "public" || obj.name.includes("."))) {
+    return [obj.schema, obj.name]
+      .map((part) => (part.includes(".") ? `"${part.replace(/"/g, '""')}"` : part))
+      .join(".");
+  }
+  return obj.name;
+};
 
 const getObjectIcon = (type: string) => {
   switch (type) {
@@ -117,7 +120,7 @@ export function TableSelectionModal({
         setObjects(fetchedObjects);
         setTruncated(Boolean(response.data?.truncated));
 
-        const selectable = getSelectableObjects(dbType, fetchedObjects);
+        const selectable = getSelectableObjects(fetchedObjects);
         const allValues = selectable.map((o) => getObjectValue(dbType, o));
 
         // If initialSelected is provided, use it; otherwise default to all objects selected
@@ -150,10 +153,10 @@ export function TableSelectionModal({
   }, [isOpen, sourceUri, dbType, credent, firebaseType]);
 
   const selectableObjects = useMemo(
-    () => getSelectableObjects(dbType, objects),
-    [dbType, objects],
+    () => getSelectableObjects(objects),
+    [objects],
   );
-  const hiddenSchemaCount = objects.length - selectableObjects.length;
+  const hiddenCount = objects.length - selectableObjects.length;
 
   const filteredObjects = useMemo(() => {
     if (!searchQuery.trim()) return selectableObjects;
@@ -206,12 +209,12 @@ export function TableSelectionModal({
   const selectionNotices: string[] = [];
   if (dbType === "postgres" || dbType === "mysql") {
     selectionNotices.push(
-      "Foreign keys pointing to unselected tables will be safely omitted during migration.",
+      "A migration includes the triggers of the selected tables and the functions they use. Other views and functions, and foreign keys to unselected tables, are left out.",
     );
   }
-  if (hiddenSchemaCount > 0) {
+  if (hiddenCount > 0) {
     selectionNotices.push(
-      `${hiddenSchemaCount} table${hiddenSchemaCount === 1 ? "" : "s"} outside the public schema ${hiddenSchemaCount === 1 ? "is" : "are"} hidden — transfers currently support the public schema only.`,
+      `${hiddenCount} table${hiddenCount === 1 ? " is" : "s are"} not listed because ${hiddenCount === 1 ? "it belongs" : "they belong"} to Supabase or an extension, or cannot be copied.`,
     );
   }
   if (truncated) {

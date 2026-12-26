@@ -1,17 +1,34 @@
 import { RefObject, useEffect, useRef } from "react";
 import { TriangleAlert } from "lucide-react";
+import { IReplacedObjects } from "@/types/browser";
 
 interface IReplaceTablesDialogProps {
   // null means the destination could not be checked.
-  tables: string[] | null;
+  replaced: IReplacedObjects | null;
   dbType: string;
   returnFocusRef: RefObject<HTMLElement>;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
+function NameList({ label, names }: { label: string; names: string[] }) {
+  return (
+    <ul
+      tabIndex={0}
+      aria-label={label}
+      className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-[var(--landing-border)] bg-[var(--landing-bg)] p-3 font-mono text-sm"
+    >
+      {names.map((name) => (
+        <li key={name} className="break-all">
+          {name}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ReplaceTablesDialog({
-  tables,
+  replaced,
   dbType,
   returnFocusRef,
   onCancel,
@@ -30,8 +47,10 @@ export function ReplaceTablesDialog({
     };
   }, [returnFocusRef]);
 
-  const title = tables
-    ? `Replace ${tables.length} existing table${tables.length === 1 ? "" : "s"}?`
+  const names = replaced ? [...replaced.tables, ...replaced.definitions] : [];
+  const noun = replaced && replaced.definitions.length > 0 ? "item" : "table";
+  const title = replaced
+    ? `Replace ${names.length} existing ${noun}${names.length === 1 ? "" : "s"}?`
     : "Could not check the destination";
 
   return (
@@ -53,24 +72,20 @@ export function ReplaceTablesDialog({
           </h3>
         </div>
         <p id="replace-tables-description" className="text-sm leading-relaxed text-[var(--landing-muted)]">
-          {tables
-            ? "These tables already exist in the destination. The copy deletes them, with all their rows, and creates them again from the source."
-            : "Any destination table with the same name as a copied table will be deleted, with all its rows, and created again from the source."}
-          {dbType === "postgres" && " Views that depend on them are deleted too and are not created again."}
+          {replaced
+            ? "The destination already has everything listed here. The copy deletes it, including every row in the tables, and creates it again from the source."
+            : "Any destination table, view or function with the same name as a copied one will be deleted, including every row in the tables, and created again from the source."}
+          {!replaced && dbType === "postgres" && " Anything else that uses them may be deleted for good."}
           {" This cannot be undone."}
         </p>
-        {tables && (
-          <ul
-            tabIndex={0}
-            aria-label="Tables that will be replaced"
-            className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-[var(--landing-border)] bg-[var(--landing-bg)] p-3 font-mono text-sm"
-          >
-            {tables.map((table) => (
-              <li key={table} className="break-all">
-                {table}
-              </li>
-            ))}
-          </ul>
+        {replaced && <NameList label="What will be replaced" names={names} />}
+        {replaced && replaced.lost.length > 0 && (
+          <>
+            <p className="text-sm leading-relaxed text-[var(--landing-muted)]">
+              These use something above, so they are deleted too. The copy does not bring them back.
+            </p>
+            <NameList label="What will be deleted for good" names={replaced.lost} />
+          </>
         )}
         <div className="flex items-center justify-end gap-3 pt-2">
           <button
@@ -86,7 +101,7 @@ export function ReplaceTablesDialog({
             onClick={onConfirm}
             className="rounded-xl bg-rose-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-rose-700"
           >
-            {tables ? "Replace and copy" : "Copy anyway"}
+            {replaced ? "Replace and copy" : "Copy anyway"}
           </button>
         </div>
       </div>

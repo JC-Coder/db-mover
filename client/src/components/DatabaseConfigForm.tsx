@@ -19,7 +19,7 @@ import { CheckBox } from './ui/checkbox';
 import { TableSelectionModal } from './TableSelectionModal';
 import { ReplaceTablesDialog } from './ReplaceTablesDialog';
 import { cn } from "@/lib/utils";
-import { DatabaseMode, IBrowseConfig, ICopyConfig, IDownloadConfig, IFirebaseConfig } from "@/types/browser";
+import { DatabaseMode, IBrowseConfig, ICopyConfig, IDownloadConfig, IFirebaseConfig, IReplacedObjects } from "@/types/browser";
 import { trackTelemetry } from "@/lib/telemetry";
 import api from "@/lib/api";
 
@@ -58,9 +58,9 @@ const validateUri = (uri: string, dbType: string): boolean => {
 const getOverwriteNotice = (dbType: string, firebaseMode: FirebaseMode): string => {
 	switch (dbType) {
 		case 'postgres':
-			return 'Destination tables with the same name are deleted and created again from the source. Views that depend on them are deleted too.';
+			return 'Destination tables with the same name are deleted and created again from the source, and so are views and functions. Anything else in the destination that uses them may be deleted. You see a list before it starts.';
 		case 'mysql':
-			return 'Destination tables with the same name are deleted and created again from the source.';
+			return 'Destination tables, views, functions and procedures with the same name are deleted and created again from the source.';
 		case 'redis':
 			return 'Destination keys with the same name are overwritten.';
 		case 'firebase':
@@ -73,15 +73,15 @@ const getOverwriteNotice = (dbType: string, firebaseMode: FirebaseMode): string 
 };
 
 // Resolves to null when the destination could not be checked.
-const findReplacedTables = async (dbType: string, config: ICopyConfig): Promise<string[] | null> => {
+const findReplacedObjects = async (dbType: string, config: ICopyConfig): Promise<IReplacedObjects | null> => {
 	try {
-		const response = await api.post<{ tables: string[] }>('/migrate/replaced-tables', {
+		const response = await api.post<IReplacedObjects>('/migrate/replaced-objects', {
 			dbType,
 			sourceUri: config.sourceUri,
 			targetUri: config.targetUri,
 			selectedObjects: config.selectedObjects,
 		});
-		return response.data.tables;
+		return response.data;
 	} catch {
 		return null;
 	}
@@ -223,7 +223,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 	const [selectionSource, setSelectionSource] = useState<string>(() => loadDraft(dbType)?.selectionSource ?? '');
 	const [showTableModal, setShowTableModal] = useState(false);
 	const submitRef = useRef<HTMLButtonElement>(null);
-	const [pendingCopy, setPendingCopy] = useState<{ config: ICopyConfig; tables: string[] | null } | null>(null);
+	const [pendingCopy, setPendingCopy] = useState<{ config: ICopyConfig; replaced: IReplacedObjects | null } | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [verifying, setVerifying] = useState(false);
 	const [showSource, setShowSource] = useState(false);
@@ -423,9 +423,9 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 					selectedObjects: effectiveSelectedObjects,
 				};
 				if (dbType === 'postgres' || dbType === 'mysql') {
-					const tables = await findReplacedTables(dbType, config);
-					if (tables === null || tables.length > 0) {
-						setPendingCopy({ config, tables });
+					const replaced = await findReplacedObjects(dbType, config);
+					if (!replaced || replaced.tables.length > 0 || replaced.definitions.length > 0 || replaced.lost.length > 0) {
+						setPendingCopy({ config, replaced });
 						return;
 					}
 				}
@@ -788,7 +788,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 
 			{pendingCopy && (
 				<ReplaceTablesDialog
-					tables={pendingCopy.tables}
+					replaced={pendingCopy.replaced}
 					dbType={dbType}
 					returnFocusRef={submitRef}
 					onCancel={() => setPendingCopy(null)}

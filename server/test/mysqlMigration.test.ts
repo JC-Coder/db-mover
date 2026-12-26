@@ -19,14 +19,20 @@ const createBlobs = (count: number) =>
 test("mysql: fails the job when a table could not be copied, and copies the rest", () =>
   withMysqlDatabasePair(
     `CREATE TABLE a_bad (v varchar(10)) ENGINE=InnoDB; INSERT INTO a_bad VALUES ('x');
-     CREATE TABLE b_good (v varchar(10)); INSERT INTO b_good VALUES ('y');`,
+     CREATE TABLE b_good (v varchar(10)); INSERT INTO b_good VALUES ('y');
+     CREATE VIEW good AS SELECT v FROM b_good;
+     CREATE TRIGGER b_ins BEFORE INSERT ON b_good FOR EACH ROW SET NEW.v = 'set';
+     CREATE TRIGGER a_ins BEFORE INSERT ON a_bad FOR EACH ROW SET NEW.v = 'set';`,
     async ({ copy, targetUri }) => {
       // A view under the same name makes creating the target table fail.
       await execute(targetUri, "CREATE VIEW a_bad AS SELECT 1 AS v");
       const job = await copy();
       assert.equal(job.status, "failed");
       assert.match(job.error ?? "", /a_bad/);
-      assert.equal(await scalar(targetUri, "SELECT v FROM b_good"), "y");
+      assert.equal(await scalar(targetUri, "SELECT v FROM good"), "y");
+      await execute(targetUri, "INSERT INTO b_good VALUES ('z')");
+      assert.equal(await scalar(targetUri, "SELECT COUNT(*) FROM b_good WHERE v = 'set'"), 1);
+      assert.ok(job.logs.some((line) => /^Warning: Left out: trigger a_ins on a_bad/.test(line)), job.logs.join("\n"));
     },
   ));
 
@@ -80,17 +86,6 @@ test("mysql: keeps a zero id and the auto-increment position", () =>
       assert.deepEqual(ids.map((row) => row.id), [0, 7]);
       await execute(targetUri, "INSERT INTO t (v) VALUES ('c')");
       assert.equal(await scalar(targetUri, "SELECT MAX(id) FROM t"), 8);
-    },
-  ));
-
-test("mysql: skips views with a notice", () =>
-  withMysqlDatabasePair(
-    "CREATE TABLE t (id int); CREATE VIEW recent AS SELECT * FROM t;",
-    async ({ copy }) => {
-      const job = await copy();
-      assert.equal(job.status, "completed", job.error);
-      assert.ok(job.logs.some((line) => /^Notice: .*view.*recent/i.test(line)), job.logs.join("\n"));
-      assert.ok(!job.logs.some((line) => line.startsWith("Error")), job.logs.join("\n"));
     },
   ));
 

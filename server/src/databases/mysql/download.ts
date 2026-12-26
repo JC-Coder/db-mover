@@ -1,7 +1,7 @@
 import mysql from "mysql2/promise";
 import archiver from "archiver";
 import { appendJsonRows, finalizeArchive } from "../../lib/archive";
-import { abandonConnection, connectToMysql, streamRows } from "./connection";
+import { abandonConnection, connectToMysql, isFatalError, startSnapshot, streamRows } from "./connection";
 
 const getDbName = (uri: string): string => {
   try {
@@ -40,6 +40,13 @@ export const runDownload = async (
     const sourceDbName = getDbName(sourceUri);
     if (sourceDbName) {
       await connection.query(`USE ${mysql.escapeId(sourceDbName)}`);
+    }
+
+    try {
+      await startSnapshot(connection);
+    } catch (error) {
+      if (isFatalError(error)) throw error;
+      console.warn("Could not read the export as of a single moment:", (error as Error).message);
     }
 
     // Get list of tables

@@ -1,4 +1,7 @@
 import { createPostgresClient, quoteIdentifier } from "./connection";
+import { qualify } from "./names";
+import { readSkippedSchemas } from "./skippedSchemas";
+import { readTables } from "./tables";
 import {
   IBrowserConnection,
   IBrowserObject,
@@ -27,11 +30,16 @@ export const listBrowserObjects = async (
       ORDER BY table_schema, table_name
     `);
 
+    const skipped = await readSkippedSchemas(client);
+    const tables = await readTables(client, [...skipped.keys()]);
+    const transferable = new Set(tables.map(qualify));
+
     return result.rows.map((row) => ({
       database: row.table_schema,
       schema: row.table_schema,
       name: row.table_name,
       type: "table",
+      transferable: transferable.has(qualify({ schema: row.table_schema, name: row.table_name })),
     }));
   } finally {
     await client.end();

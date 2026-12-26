@@ -1,20 +1,12 @@
 import { Client, types } from 'pg';
-import { createPostgresClient } from './connection';
+import QueryStream from 'pg-query-stream';
 import archiver from 'archiver';
 import { appendJsonRows, finalizeArchive } from '../../lib/archive';
 import { readRows } from '../../lib/rowStream';
-
-const getDbName = (uri: string): string => {
-  try {
-    const url = new URL(uri);
-    return url.pathname.replace(/^\//, '').split('?')[0];
-  } catch (e) {
-    const match = uri.match(/\/\/(?:[^@]+@)?[^\/]+\/([^?]+)/);
-    return match ? match[1] : '';
-  }
-};
-
-import QueryStream from "pg-query-stream";
+import { displayName, qualify } from './names';
+import { readSkippedSchemas } from './skippedSchemas';
+import { closeQuietly, openSource } from './source';
+import { readsOwnRowsOnly, readTables, selectTables } from './tables';
 
 const DATE_TYPES = new Set([1082, 1114, 1184]);
 const DATE_ARRAY_TYPES = new Set([1182, 1115, 1185]);
@@ -46,43 +38,27 @@ export const runDownload = async (
   let client: Client | null = null;
 
   try {
-    client = createPostgresClient(sourceUri, {
+    client = await openSource(sourceUri, null, {
       types: { getTypeParser: getExportTypeParser as typeof types.getTypeParser },
     });
-    await client.connect();
-    await client.query("SET TIME ZONE 'UTC'");
-    await client.query("SET datestyle = 'ISO'");
-    // Fail when policies hide rows from this user, instead of exporting only the rest.
-    await client.query("SET row_security = off");
+    await client.query("SET LOCAL TIME ZONE 'UTC'");
+    await client.query("SET LOCAL datestyle = 'ISO'");
 
-    // Get list of tables
-    const tablesResult = await client.query(`
-      SELECT table_name 
-      FROM information_schema.tables 
-      WHERE table_schema = 'public' 
-      AND table_type = 'BASE TABLE'
-      ORDER BY table_name
-    `);
+    const skipped = await readSkippedSchemas(client);
+    const tables = selectTables(await readTables(client, [...skipped.keys()]), selectedObjects);
+    const exported = new Set(tables.map((table) => table.oid));
 
-    let tables = tablesResult.rows.map((row) => row.table_name as string);
-    if (selectedObjects && selectedObjects.length > 0) {
-      const selectedSet = new Set(selectedObjects);
-      tables = tables.filter((t) => selectedSet.has(t));
-      if (tables.length === 0) {
-        throw new Error(
-          "None of the selected tables exist in the source database. Re-open the selection and choose tables from this source."
-        );
-      }
-    }
+    for (const table of tables) {
+      // The file of a partitioned table already holds the rows of its partitions.
+      if (table.isPartition && table.parents.some((parent) => exported.has(parent))) continue;
 
-    for (const tableName of tables) {
       const connection = client;
+      const only = readsOwnRowsOnly(table, exported) ? "ONLY " : "";
       const rows = readRows(
-        () => connection.query(new QueryStream(`SELECT * FROM "${tableName}"`)),
+        () => connection.query(new QueryStream(`SELECT * FROM ${only}${qualify(table)}`)),
         connection
       );
-
-      appendJsonRows(archive, `${tableName}.json`, rows);
+      appendJsonRows(archive, `${displayName(table)}.json`, rows);
     }
 
     await finalizeArchive(archive);
@@ -92,13 +68,6 @@ export const runDownload = async (
     // Just ensure client is closed
     throw e;
   } finally {
-    if (client) {
-      try {
-        await client.end();
-      } catch (closeError) {
-        // Ignore close errors
-        console.warn('Error closing client:', closeError);
-      }
-    }
+    await closeQuietly(client);
   }
 };

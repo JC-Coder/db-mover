@@ -39,6 +39,15 @@ export interface IBrowserObject {
   type: BrowserObjectType;
   schema?: string;
   count?: number;
+  // false when the object can be browsed but not copied or exported.
+  transferable?: boolean;
+}
+
+export interface IReplacedObjects {
+  tables: string[];
+  definitions: string[];
+  // Deleted along with the rest, and not created again.
+  lost: string[];
 }
 
 export interface IBrowserSchemaResponse {

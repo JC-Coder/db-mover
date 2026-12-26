@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CheckCircle2, XCircle, Loader2, Database, Layers, RotateCw, Download, HardDrive, SlidersHorizontal } from "lucide-react";
+import { CheckCircle2, XCircle, Loader2, Database, Layers, RotateCw, Download, HardDrive, SlidersHorizontal, TriangleAlert } from "lucide-react";
 import { DatabaseBrand } from "@/components/DatabaseBrand";
 import { getDatabaseBrand } from "@/lib/databaseBrands";
 import { useTheme } from "@/lib/theme";
@@ -16,6 +16,7 @@ export interface IMigrationTerminalProps {
   downloadUrl?: string;
   downloadExpiry?: string;
   fileSizeBytes?: number;
+  leftOut?: string[];
   stats?: {
     collections: number;
     documents: number;
@@ -51,6 +52,7 @@ export function MigrationTerminal({
   downloadUrl,
   downloadExpiry,
   fileSizeBytes,
+  leftOut = [],
   stats,
   onRetry,
 }: IMigrationTerminalProps) {
@@ -98,7 +100,7 @@ export function MigrationTerminal({
             <p className="mt-2 text-base text-[var(--landing-subtle)]">
               {status === 'pending' && (isDownload ? 'Preparing export…' : 'Starting up…')}
               {status === 'running' && (isDownload ? 'Exporting database to compressed archive. Keep this tab open.' : 'Your data is being transferred. Keep this tab open.')}
-              {status === 'completed' && (isDownload ? 'Export completed! Your backup archive is ready.' : 'All done. Your data has been transferred successfully.')}
+              {status === 'completed' && (isDownload ? 'Export completed! Your backup archive is ready.' : leftOut.length > 0 ? 'Your data was copied, but some things were left out. See the list below.' : 'All done. Your data has been transferred successfully.')}
               {status === 'failed' && 'Something went wrong. Check the logs below and retry.'}
             </p>
           </div>
@@ -149,6 +151,25 @@ export function MigrationTerminal({
             Download .zip
           </a>
         </motion.div>
+      )}
+
+      {status === "completed" && leftOut.length > 0 && (
+        <section
+          aria-labelledby="left-out-title"
+          className="space-y-3 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-6"
+        >
+          <h2 id="left-out-title" className="flex items-center gap-2 text-lg font-semibold text-[var(--landing-text)]">
+            <TriangleAlert className="h-5 w-5 shrink-0 text-amber-500" />
+            Left out of the copy
+          </h2>
+          <ul tabIndex={0} aria-labelledby="left-out-title" className="max-h-60 space-y-2 overflow-y-auto text-sm text-[var(--landing-muted)]">
+            {leftOut.map((item) => (
+              <li key={item} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* Progress */}

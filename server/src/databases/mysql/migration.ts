@@ -1,7 +1,11 @@
 import mysql from "mysql2/promise";
 import { addLog, updateJob } from "../../lib/jobManager";
-import { abandonConnection, connectToMysql } from "./connection";
+import { completeCopy, logLeftOut, SAME_DATABASE_MESSAGE } from "../copyResult";
+import { abandonConnection, connectToMysql, isFatalError, releaseTables, startSnapshot } from "./connection";
 import { copyTableRows } from "./copyTable";
+import { copyDefinitions } from "./createDefinitions";
+import { findNonInnoDbTables, readCopyPlan } from "./definitions";
+import { isSameDatabase } from "./sameDatabase";
 
 const MAX_INSERT_BYTES = 1024 * 1024;
 
@@ -204,65 +208,79 @@ export const runCopyMigration = async (
     targetConnection = await connectToTarget(targetUri);
     addLog(jobId, "Connected to target.");
 
+    if (await isSameDatabase(sourceConnection, targetConnection)) {
+      throw new Error(SAME_DATABASE_MESSAGE);
+    }
+
+    const beginSnapshot = async (connection: mysql.Connection): Promise<boolean> => {
+      try {
+        await startSnapshot(connection);
+        return true;
+      } catch (error) {
+        if (isFatalError(error)) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        addLog(
+          jobId,
+          `Warning: Could not read the source as of a single moment, so changes made during the copy may show up in some tables: ${reason}`
+        );
+        return false;
+      }
+    };
+    let hasSnapshot = await beginSnapshot(sourceConnection);
+    const startedWithSnapshot = hasSnapshot;
+
     const [packetRows] = await targetConnection.query<mysql.RowDataPacket[]>(
       "SELECT @@max_allowed_packet AS bytes"
     );
     const maxInsertBytes = Math.min(MAX_INSERT_BYTES, Number(packetRows[0].bytes) / 2);
 
-    // Get list of tables
-    const [tables] = await sourceConnection.query<mysql.RowDataPacket[]>(
-      "SHOW FULL TABLES"
-    );
-
-    // The name column is called Tables_in_<database>, so read the pair by position.
-    const entries = tables.map((row) => Object.values(row) as [string, string]);
-    const views = entries.filter(([, type]) => type === "VIEW").map(([name]) => name);
-    let tablesList = entries.filter(([, type]) => type !== "VIEW").map(([name]) => name);
-    if (views.length > 0) {
-      addLog(jobId, `Notice: Skipping views, which are not migrated: ${views.join(", ")}`);
-    }
-    const availableTables = tablesList.length;
-
+    const plan = await readCopyPlan(sourceConnection, selectedObjects);
+    const tablesList = plan.tables;
     if (selectedObjects && selectedObjects.length > 0) {
-      const selectedSet = new Set(selectedObjects);
-      tablesList = tablesList.filter((t) => selectedSet.has(t));
       addLog(
         jobId,
-        `Selective migration enabled (${tablesList.length} of ${availableTables} tables selected)`
+        `Selective migration enabled (${tablesList.length} of ${plan.availableTables} tables selected)`
       );
-    }
-
-    if (tablesList.length === 0) {
       // An explicit selection that matches nothing means the selection is stale
       // (usually saved against a different source). Completing here would report
       // success for a migration that moved no data at all.
-      if (selectedObjects && selectedObjects.length > 0) {
+      if (tablesList.length === 0) {
         throw new Error(
           "None of the selected tables exist in the source database. Re-open the selection and choose tables from this source."
         );
       }
-      addLog(jobId, "No tables found in source database.");
-      updateJob(jobId, { status: "completed", progress: 100 });
-      return;
     }
 
-    addLog(
-      jobId,
-      `Found ${tablesList.length} tables to migrate: ${tablesList.join(", ")}`
-    );
-
-    let totalRowsCopied = 0;
-    const [replaced] = await targetConnection.query<mysql.RowDataPacket[]>(
-      `SELECT TABLE_NAME AS name FROM information_schema.tables
-       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME IN (?)
-       ORDER BY TABLE_NAME`,
-      [tablesList]
-    );
-    if (replaced.length > 0) {
+    const nonInnoDb = await findNonInnoDbTables(sourceConnection, tablesList);
+    if (nonInnoDb.length > 0) {
       addLog(
         jobId,
-        `Notice: Replacing tables that already exist in the target: ${replaced.map((row) => row.name).join(", ")}`
+        `Notice: These tables are not InnoDB, so they may be from a slightly different moment than the rest: ${nonInnoDb.join(", ")}`
       );
+    }
+
+    if (hasSnapshot) await releaseTables(sourceConnection);
+
+    let totalRowsCopied = 0;
+    if (tablesList.length === 0) {
+      addLog(jobId, "No tables found in source database.");
+    } else {
+      addLog(
+        jobId,
+        `Found ${tablesList.length} tables to migrate: ${tablesList.join(", ")}`
+      );
+      const [replaced] = await targetConnection.query<mysql.RowDataPacket[]>(
+        `SELECT TABLE_NAME AS name FROM information_schema.tables
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME IN (?)
+         ORDER BY TABLE_NAME`,
+        [tablesList]
+      );
+      if (replaced.length > 0) {
+        addLog(
+          jobId,
+          `Notice: Replacing tables that already exist in the target: ${replaced.map((row) => row.name).join(", ")}`
+        );
+      }
     }
 
     const totalTables = tablesList.length;
@@ -321,8 +339,16 @@ export const runCopyMigration = async (
           // The abandoned result set leaves the source connection unusable for the next table.
           abandonConnection(sourceConnection);
           sourceConnection = await connectToSource(sourceUri);
+          hasSnapshot = startedWithSnapshot && (await beginSnapshot(sourceConnection));
+          if (hasSnapshot) {
+            addLog(
+              jobId,
+              "Warning: The source connection was replaced after an error, so the tables after this one are read from a later moment than the first ones."
+            );
+          }
           throw error;
         }
+        if (hasSnapshot) await releaseTables(sourceConnection);
         totalRowsCopied += copiedRows;
         reportRows(0);
 
@@ -348,14 +374,23 @@ export const runCopyMigration = async (
       }
     }
 
+    let leftOut: string[] = [];
+    try {
+      leftOut = await copyDefinitions(jobId, targetConnection, plan);
+    } catch (error) {
+      if (tableErrors.length === 0) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      addLog(jobId, `Error creating views, triggers and routines: ${reason}`);
+    }
+
     if (tableErrors.length > 0) {
+      logLeftOut(jobId, leftOut);
       throw new Error(
         `MySQL migration completed with ${tableErrors.length} table errors: ${tableErrors.join(" | ")}`
       );
     }
 
-    addLog(jobId, "Migration completed successfully!");
-    updateJob(jobId, { status: "completed", progress: 100 });
+    completeCopy(jobId, leftOut);
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error("Migration failed:", error);

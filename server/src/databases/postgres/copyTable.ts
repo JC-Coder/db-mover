@@ -59,10 +59,11 @@ export const copyTableRows = async (
   targetClient: Client,
   tableRef: string,
   columnList: string,
+  ownRowsOnly: boolean,
   onProgress: (rows: number) => void
 ): Promise<number> => {
   const reader = sourceClient.query(
-    copyTo(`COPY (SELECT ${columnList} FROM ${tableRef}) TO STDOUT`)
+    copyTo(`COPY (SELECT ${columnList} FROM ${ownRowsOnly ? "ONLY " : ""}${tableRef}) TO STDOUT`)
   );
   const writer = targetClient.query(
     copyFrom(`COPY ${tableRef} (${columnList}) FROM STDIN`)

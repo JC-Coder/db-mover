@@ -163,7 +163,7 @@ export const GUIDES: IGuide[] = [
       {
         question: "Does this preserve my schema, indexes, and constraints?",
         answer:
-          "The copy reproduces the database structure alongside the data rather than moving rows into an empty schema you have to define yourself.",
+          "Yes. Tables in every schema are copied with their indexes, constraints and foreign keys, along with views, functions, triggers, sequences and row-level security policies. Partitioned tables stay partitioned. Comments and table permissions are not copied, and the schemas Supabase manages, such as auth and storage, are left alone. Anything else that could not be copied is listed when the job ends.",
       },
       {
         question: "Do I need pg_dump or pg_restore installed?",
@@ -228,6 +228,11 @@ export const GUIDES: IGuide[] = [
       },
     ],
     faqs: [
+      {
+        question: "Are views, triggers and stored procedures copied?",
+        answer:
+          "Yes, along with stored functions. They belong to the target user you connect with, because the original owner may not exist on the new server. Scheduled events are not copied, since they would start running on the target. They are listed when the job ends so you can add them yourself.",
+      },
       {
         question: "Do I need mysqldump installed locally?",
         answer:
