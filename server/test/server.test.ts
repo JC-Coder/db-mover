@@ -103,6 +103,28 @@ test("server: status updates send each log line once", () =>
       }),
   ));
 
+test("server: a request body that is not a JSON object is refused with a clear message", () =>
+  withServer(async ({ url, output }) => {
+    const routes = [
+      "/api/migrate/verify",
+      "/api/migrate/replaced-objects",
+      "/api/migrate/start",
+      "/api/download",
+      "/api/browser/schema",
+      "/api/browser/preview",
+    ];
+    for (const route of routes) {
+      for (const body of ['{"uri": "s3cret', "", "null", "[]", '"text"']) {
+        const response = await fetch(url + route, { method: "POST", body });
+        const answer = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+        assert.equal(response.status, 400, `${route} with ${body}`);
+        assert.equal(answer.error, "The request body must be a JSON object.");
+        assert.equal(answer.message, answer.error);
+      }
+    }
+    assert.doesNotMatch(output(), /s3cret|Error/);
+  }));
+
 test("server: a failed connection test says why, without repeating the password", () =>
   withServer(async ({ post }) => {
     const verify = async (dbType: string, uri: string) => (await post("/api/migrate/verify", { dbType, uri })).body;
