@@ -88,6 +88,13 @@ const CONNECTION_ROUTES = [
 app.on("POST", JOB_ROUTES, rateLimit(JOB_LIMIT, JOB_WINDOW_MS));
 app.on("POST", CONNECTION_ROUTES, rateLimit(CONNECTION_LIMIT, CONNECTION_WINDOW_MS));
 
+app.on("POST", [...JOB_ROUTES, ...CONNECTION_ROUTES], async (c, next) => {
+  const body: unknown = await c.req.json().catch(() => undefined);
+  if (typeof body === "object" && body !== null && !Array.isArray(body)) return next();
+  const error = "The request body must be a JSON object.";
+  return c.json({ success: false, error, message: error }, 400);
+});
+
 // Self-hosted installs move local databases all the time. On the hosted app the same request
 // would let a visitor reach the machines behind it.
 app.on("POST", [...JOB_ROUTES, ...CONNECTION_ROUTES], (c, next) =>
