@@ -1,6 +1,7 @@
 import { IDatabaseAdapter } from "../types";
 import { Writable } from "stream";
-import archiver from "archiver";
+import { writeArchive } from "../../lib/archive";
+import { getCancelSignal } from "../../lib/jobManager";
 import { verifyConnection } from "./connection";
 import { runDownload as runFirebaseDownload } from "./download";
 import { runCopyMigration } from "./migration";
@@ -18,7 +19,7 @@ import {
 } from "../types";
 
 export class FirebaseAdapter implements IDatabaseAdapter {
-  async verifyConnection(uri: string, credential?: ServiceAccount, type = "rtdb"): Promise<boolean> {
+  async verifyConnection(uri: string, credential?: ServiceAccount, type = "rtdb"): Promise<void> {
     if (!credential) {
       throw new Error("credentials are needed");
     }
@@ -68,46 +69,12 @@ export class FirebaseAdapter implements IDatabaseAdapter {
     type = "rtdb",
     selectedObjects?: string[],
   ): Promise<void> {
-    const archive = archiver("zip", {
-      zlib: { level: 1 },
-    });
-
-    // Create a promise that resolves when the stream finishes
-    const streamFinished = new Promise<void>((resolve, reject) => {
-      stream.on("finish", resolve);
-      stream.on("error", reject);
-    });
-
-    // Rejects when the sink errors, but it is only awaited on the success path: a
-    // failure raised before that point would otherwise surface as an unhandled
-    // rejection and take the process down.
-    void streamFinished.catch(() => undefined);
-
-    // Handle archive errors
-    archive.on("error", (err) => {
-      console.error("Archive error:", err);
-      stream.destroy(err);
-    });
-
-    // Pipe archive to the provided stream
-    archive.pipe(stream);
-
-    try {
-      if (!credential) {
-        throw new Error("credentials are needed");
-      }
-
-      // Run the download logic
-      await runFirebaseDownload(sourceUri, credential, type, archive, selectedObjects);
-      // Wait for the stream to finish writing
-      await streamFinished;
-    } catch (error) {
-      // If download fails, destroy archive which will trigger error handler
-      archive.destroy(
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      throw error;
+    if (!credential) {
+      throw new Error("credentials are needed");
     }
+    return writeArchive(stream, (archive) =>
+      runFirebaseDownload(sourceUri, credential, type, archive, selectedObjects, getCancelSignal(jobId)),
+    );
   }
 }
 

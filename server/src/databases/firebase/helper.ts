@@ -1,4 +1,4 @@
-import { cert, initializeApp, App, ServiceAccount } from "firebase-admin/app";
+import { cert, initializeApp, App, Credential, ServiceAccount } from "firebase-admin/app";
 import { Database, getDatabase } from "firebase-admin/database";
 import { Firestore, getFirestore } from "firebase-admin/firestore";
 
@@ -19,19 +19,21 @@ export interface IInitializerParams {
   name: string;
 }
 
+export const createCredential = ({ projectId, clientEmail, privateKey }: ServiceAccount): Credential =>
+  cert({ projectId, clientEmail, privateKey });
+
+let appCount = 0;
+
 export const initializer = ({ type, url, credential, name, }: IInitializerParams): IInitializeApp => {
   const app = initializeApp(
     {
-      credential: cert({
-        projectId: credential.projectId,
-        clientEmail: credential.clientEmail,
-        privateKey: credential.privateKey,
-      }),
+      credential: createCredential(credential),
       ...(type === "rtdb" && {
         databaseURL: url,
       }),
     },
-    name,
+    // Firebase refuses a second app with the same name, and callers name theirs after the time.
+    `${name}-${++appCount}`,
   );
 
   return {

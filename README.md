@@ -7,7 +7,7 @@ Database migration without the CLI maze.
 
 ## Overview
 
-DB Mover gives you a visual interface to copy, back up, or browse your databases. Instead of remembering `pg_dump` flags or `mongodump` arguments, you paste your connection strings, hit run, and watch live logs confirm every step. No terminal, no docs rabbit hole, just a straightforward tool that moves data from A to B.
+DB Mover gives you a visual interface to copy, export, or browse your databases. Instead of remembering `pg_dump` flags or `mongodump` arguments, you paste your connection strings, hit run, and watch live logs confirm every step. No terminal, no docs rabbit hole, just a straightforward tool that moves data from A to B.
 
 
 ## Architecture
@@ -45,7 +45,7 @@ flowchart LR
 
 ### Copy source to target in one flow
 
-Move data between two databases of the same engine. The UI guides you through pasting both URIs, then handles the dump, transfer, and restore while streaming live progress.
+Move data between two databases of the same engine. The UI guides you through pasting both URIs, then handles the transfer while streaming live progress.
 
 ```mermaid
 sequenceDiagram
@@ -78,9 +78,11 @@ PostgreSQL and MySQL copies bring the structure along with the rows, all read fr
 
 Not copied: comments, owners, table permissions, and the schemas Supabase manages (`auth`, `storage` and others). When a copy ends, it lists anything it found in the source and left out.
 
-### Instant backup download
+### Download your data
 
-Grab a compressed zip of your entire database with one click. The app streams the file directly to your browser, no intermediate storage needed.
+Get a zip of your rows, documents or keys as JSON files. It holds the data only, without table definitions, indexes, views or functions, and DB Mover cannot load it back into a database yet.
+
+The server keeps the file until its download link expires (2 hours by default), on Cloudflare R2 when it is configured and on its own disk otherwise.
 
 ```mermaid
 sequenceDiagram
@@ -89,19 +91,20 @@ sequenceDiagram
     participant Server as Hono API
     participant Adapter as DB Adapter
     participant SourceDB as Source Database
+    participant Storage as R2 or local disk
 
-    User->>Client: Request backup download
-    Client->>Server: POST /download
+    User->>Client: Request export
+    Client->>Server: Start export job
     Server->>Adapter: Run download
-    Adapter->>SourceDB: Dump all data
-    Adapter->>Server: Pipe zip archive
-    Server->>Client: Stream ZIP file
-    Client->>User: Browser download prompt
+    Adapter->>SourceDB: Read all data
+    Adapter->>Storage: Stream zip archive
+    Server->>Client: Download link
+    User->>Storage: Download the zip
 ```
 
 ### Live data browser
 
-Explore your database schema and preview up to 100 rows per table or collection, right in the browser. Read‑only by design; no accidental writes.
+Explore your database schema and page through up to 100 rows at a time from any table or collection, right in the browser. Read‑only by design; no accidental writes.
 
 ```mermaid
 sequenceDiagram
@@ -137,7 +140,7 @@ Real‑time progress bar, streaming logs with timestamps, and key stats like col
 
 ### Session‑safe credentials
 
-Connection strings and service‑account keys stay in your browser’s session storage and are cleared when you close the tab.
+Your browser tab keeps connection strings and service‑account keys until you close it. The server holds them in memory while a job uses them, and never saves them.
 
 ## Installation
 
@@ -162,11 +165,11 @@ To run in production, build the client (`npm run build --workspace=client`), bui
 
 - Visit the landing page and click **Launch App**.
 - Pick your database engine (MongoDB, PostgreSQL, MySQL, Redis, or Firebase).
-- Choose a mode: **Copy** (source → target), **Download** (backup zip), or **Browse** (explore data).
+- Choose a mode: **Copy** (source → target), **Download** (zip of your data), or **Browse** (explore data).
 - Paste your connection strings. For Firebase, you’ll also upload a service‑account JSON.
-- Click **Start migration**, **Download backup**, or **Open Data Browser**.
+- Click **Start migration**, **Download data**, or **Open Data Browser**.
 - For copy jobs, you’ll be taken to a live dashboard that shows progress, logs, and final stats.
-- For downloads, a zip file will begin downloading immediately.
+- For downloads, the same page shows a **Download .zip** button when the export is ready.
 - The browser mode lets you expand a schema tree, click any table/collection, and inspect rows with a built‑in JSON viewer.
 
 ## Technologies Used
@@ -209,11 +212,13 @@ Production builds report to `https://dbmover.cloud/api/telemetry/event` unless `
 
 Collected fields are limited to a random visitor/session UUID stored in browser storage, the current route, the referring site's hostname, screen width, database type, copy/download/browser mode, operation outcomes and durations, aggregate record and object counts, deployment type, environment, and app version. Failures report a classified code (`auth_failed`, `host_not_found`, `connection_timeout`, …) and never the error text.
 
+The pages also load Google Fonts, the GitHub star count, and three widgets (Happr, Footnote and MadeBy) in self-hosted installs. The widgets stay off the pages that handle credentials.
+
 DB Mover never collects database URLs or credentials, infrastructure hostnames, database/table/collection/key names, record contents, service-account data, raw logs, or raw error messages.
 
 The relay endpoint accepts only known event names and property keys, requires a UUID visitor id, caps request bodies at 4 KB, and rate-limits each client to 120 events per minute. Values shaped like a URI are dropped before anything is sent.
 
-To enable telemetry on your own deployment, set these on the server:
+To keep the events in your own PostHog project, set these on the server:
 
 ```bash
 POSTHOG_API_KEY=<project-api-key>
@@ -223,6 +228,8 @@ DB_MOVER_DEPLOYMENT=self_hosted         # optional, overrides host-based detecti
 DB_MOVER_HOSTED_DOMAIN=dbmover.cloud    # optional, domain treated as the hosted deployment
 DB_MOVER_CENTRAL_TELEMETRY_URL=...      # optional, where a keyless server forwards events
 ```
+
+The page sends its own events, such as visits, straight to `dbmover.cloud`. To keep those too, set `VITE_PUBLIC_CENTRAL_TELEMETRY_URL=/api/telemetry/event` when you build the client.
 
 Events are tagged `hosted` or `self_hosted` from the request's `Host` header, so the split is correct without any configuration; `DB_MOVER_DEPLOYMENT` is only needed to override that. The environment tag is decided by the server (`NODE_ENV`) — a client can mark itself as development but can never promote itself into the production numbers.
 

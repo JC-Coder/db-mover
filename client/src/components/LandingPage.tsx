@@ -165,7 +165,7 @@ export function LandingPage({ onStart }: ILandingPageProps) {
           <p className="mx-auto mt-8 max-w-2xl text-base leading-relaxed text-[var(--landing-muted)] transition-colors duration-500 sm:text-lg">
             DB Mover handles the connection strings, the dump flags, and the
             transfer details so you can focus on what you're actually shipping.
-            Copy databases or pull a backup zip — in minutes, not manuals.
+            Copy databases or pull a zip of your data — in minutes, not manuals.
           </p>
 
           <div className="mx-auto mt-8 max-w-3xl overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_12%,black_88%,transparent)]">
@@ -266,15 +266,15 @@ export function LandingPage({ onStart }: ILandingPageProps) {
               description="Move data between databases of the same engine with a guided, form-based interface. No CLI. No docs tab."
               bullets={[
                 "MongoDB to MongoDB — collections intact",
-                "PostgreSQL to PostgreSQL — schema preserved",
+                "PostgreSQL to PostgreSQL — with views, functions and triggers",
               ]}
             />
             <InfoCard
               icon={<ShieldCheck className="h-5 w-5 text-[var(--landing-accent)] transition-colors duration-500" />}
-              title="Instant backup, no commands needed"
-              description="Download a compressed zip of your source data before risky changes, audits, or handoffs — straight from the config screen."
+              title="Export your data, no commands needed"
+              description="Download your rows, documents or keys as a zip of JSON files, for audits, handoffs or your own scripts."
               bullets={[
-                "Grab a snapshot before schema changes",
+                "Keep a copy of the values before a bulk update",
                 "Share data exports with your team offline",
               ]}
             />
@@ -289,8 +289,8 @@ export function LandingPage({ onStart }: ILandingPageProps) {
             />
             <InfoCard
               icon={<Layers className="h-5 w-5 text-[var(--landing-accent)] transition-colors duration-500" />}
-              title="One UI for four database engines"
-              description="MongoDB, PostgreSQL, MySQL, and Redis all share the same clean workflow. Onboard once, use everywhere."
+              title="One UI for five database engines"
+              description="MongoDB, PostgreSQL, MySQL, Redis, and Firebase all share the same clean workflow. Onboard once, use everywhere."
               bullets={[
                 "Predictable flow regardless of engine",
                 "No engine-specific command memorization",
@@ -312,7 +312,7 @@ export function LandingPage({ onStart }: ILandingPageProps) {
             <StepCard
               step="01"
               title="Pick your engine"
-              description="Choose MongoDB, PostgreSQL, MySQL, or Redis — the UI adapts to match what that engine needs."
+              description="Choose MongoDB, PostgreSQL, MySQL, Redis, or Firebase — the UI adapts to match what that engine needs."
             />
             <StepCard
               step="02"
@@ -371,7 +371,7 @@ export function LandingPage({ onStart }: ILandingPageProps) {
                 </span>
               </div>
               <p className="text-sm text-[var(--landing-subtle)] transition-colors duration-500">
-                Open source database migration and backup tool.
+                Open source database migration and export tool.
               </p>
             </div>
 

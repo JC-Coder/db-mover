@@ -58,6 +58,12 @@ npm run db:seed    # load fixtures
 npm run db:urls    # print connection strings
 ```
 
+Then run the automated tests, which use the same databases:
+
+```bash
+npm test
+```
+
 See [TESTING.md](TESTING.md) for what the fixtures cover, Firebase setup, and troubleshooting.
 
 ### 6. Commit and Push
@@ -76,7 +82,7 @@ Go to the original repository and submit a Pull Request (PR) from your forked re
 ## Development Workflow
 
 -   **Frontend**: Located in `client/`. Built with React, Vite, and Tailwind CSS.
--   **Backend**: Located in `server/`. Built with Node.js and Express.
+-   **Backend**: Located in `server/`. Built with Node.js and Hono.
 
 ## Reporting Bugs
 

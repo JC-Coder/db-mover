@@ -45,7 +45,7 @@ export const dropConnections = async (uri: string): Promise<void> => {
 export interface IMysqlDatabasePair {
   sourceUri: string;
   targetUri: string;
-  copy: (selectedObjects?: string[]) => Promise<Job>;
+  copy: (selectedObjects?: string[], onStart?: (job: Job) => void) => Promise<Job>;
 }
 
 /** Runs `use` against a fresh, isolated source and target database, then drops both. */
@@ -65,8 +65,9 @@ export const withMysqlDatabasePair = async (
     await use({
       sourceUri,
       targetUri,
-      copy: async (selectedObjects) => {
+      copy: async (selectedObjects, onStart) => {
         const job = createJob("copy", "mysql");
+        onStart?.(job);
         await runCopyMigration(job.id, sourceUri, targetUri, selectedObjects);
         return job;
       },

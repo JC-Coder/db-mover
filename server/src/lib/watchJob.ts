@@ -1,6 +1,6 @@
 import { once } from "events";
 import { setTimeout } from "timers/promises";
-import { Job } from "./jobManager";
+import { isFinished, Job } from "./jobManager";
 
 const MIN_INTERVAL_MS = 200;
 
@@ -19,12 +19,14 @@ export async function* watchJob(job: Job, signal: AbortSignal): AsyncGenerator<s
   try {
     while (!signal.aborted) {
       hasChanged = false;
-      const isFinished = job.status === "completed" || job.status === "failed";
+      const hasEnded = isFinished(job);
       const logs = job.logs.slice(logOffset);
       yield JSON.stringify({
         status: job.status,
         progress: job.progress,
+        isCancelling: job.canceller.signal.aborted,
         logs,
+        logTimes: job.logTimes.slice(logOffset),
         logOffset,
         stats: job.stats,
         dbType: job.dbType,
@@ -36,7 +38,7 @@ export async function* watchJob(job: Job, signal: AbortSignal): AsyncGenerator<s
         leftOut: job.leftOut,
         error: job.error,
       });
-      if (isFinished) return;
+      if (hasEnded) return;
       logOffset += logs.length;
       await setTimeout(MIN_INTERVAL_MS, undefined, { signal });
       if (!hasChanged) await once(job.emitter, "update", { signal });

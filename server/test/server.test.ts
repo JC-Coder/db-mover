@@ -1,7 +1,9 @@
 import { withDatabasePair } from "./postgresHarness";
 import { withServer } from "./serverHarness";
 import assert from "node:assert/strict";
+import { readdir, rm } from "node:fs/promises";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 
 const LOCAL_POSTGRES = process.env.TEST_PG_SOURCE_URL || "postgresql://dbmover:dbmover@localhost:5442/source_db";
 const HOSTED = { Host: "dbmover.cloud" };
@@ -67,6 +69,7 @@ test("server: limits visitors behind Cloudflare by their own address", () =>
 interface IStatus {
   status: string;
   logs: string[];
+  logTimes: number[];
   logOffset: number;
 }
 
@@ -96,5 +99,60 @@ test("server: status updates send each log line once", () =>
         const reopened = await watch();
         assert.equal(reopened.length, 1);
         assert.deepEqual(reopened[0].logs, lines);
+        assert.deepEqual(reopened[0].logTimes, updates.flatMap((update) => update.logTimes));
       }),
   ));
+
+test("server: a failed connection test says why, without repeating the password", () =>
+  withServer(async ({ post }) => {
+    const verify = async (dbType: string, uri: string) => (await post("/api/migrate/verify", { dbType, uri })).body;
+    const [missing, refused, rejected, unknownHost, invalid] = await Promise.all([
+      verify("postgres", LOCAL_POSTGRES.replace(/[^/]+$/, "no_such_db")),
+      verify("mysql", "mysql://root:s3cret@127.0.0.1:1/x"),
+      verify("postgres", LOCAL_POSTGRES.replace(/:[^:@]+@/, ":s3cret@")),
+      verify("redis", "redis://:s3cret@no-such-host.invalid:6379"),
+      verify("mongodb", "http://127.0.0.1"),
+    ]);
+    assert.equal(missing.errorCode, "database_not_found");
+    assert.match(String(missing.detail), /no_such_db/);
+    assert.equal(refused.errorCode, "connection_refused");
+    assert.equal(rejected.errorCode, "auth_failed");
+    assert.equal(unknownHost.errorCode, "host_not_found");
+    assert.match(String(invalid.message), /Invalid mongodb connection string/);
+    for (const body of [missing, refused, rejected, unknownHost, invalid]) {
+      assert.equal(body.success, false);
+      assert.doesNotMatch(JSON.stringify(body), /s3cret/);
+    }
+  }));
+
+test("server: a running export can be cancelled, and leaves no file behind", () =>
+  withDatabasePair(
+    "CREATE TABLE t (v text); INSERT INTO t SELECT repeat(md5(g::text), 30) FROM generate_series(1, 400000) g;",
+    async ({ sourceUri }) =>
+      withServer(async ({ url, post, directory }) => {
+        const { body } = await post("/api/download", { dbType: "postgres", sourceUri });
+        while ((await readdir(directory)).length === 0) await setTimeout(20);
+        assert.equal((await post(`/api/migrate/${body.jobId}/cancel`, {})).status, 200);
+        const text = await (await fetch(`${url}/api/migrate/${body.jobId}/status`)).text();
+        const last = JSON.parse(text.trim().split("\n").at(-1)!.slice("data: ".length)) as IStatus;
+        assert.equal(last.status, "cancelled");
+        assert.deepEqual(await readdir(directory), []);
+        assert.equal((await post("/api/migrate/job_1_unknown/cancel", {})).status, 404);
+      }),
+  ));
+
+test("server: an export that fails at once ends its job, even before the folder for it exists", () =>
+  withServer(async ({ url, post, directory }) => {
+    await rm(directory, { recursive: true });
+    const badKey = { projectId: "p", clientEmail: "a@b.c", privateKey: "unreadable" };
+    for (const body of [
+      { dbType: "firebase", type: "firestore" },
+      { dbType: "firebase", type: "firestore", credent: badKey },
+      { dbType: "nonsense", sourceUri: "x" },
+    ]) {
+      const { body: started } = await post("/api/download", body);
+      const text = await (await fetch(`${url}/api/migrate/${started.jobId}/status`)).text();
+      assert.match(text, /"status":"failed"/);
+    }
+    assert.ok((await fetch(`${url}/health`)).ok);
+  }));

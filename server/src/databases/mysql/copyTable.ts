@@ -51,7 +51,8 @@ export const copyTableRows = async (
   targetConnection: mysql.Connection,
   tableName: string,
   maxInsertBytes: number,
-  onProgress: (rows: number) => void
+  onProgress: (rows: number) => void,
+  signal?: AbortSignal
 ): Promise<number> => {
   const columns = await readWritableColumns(sourceConnection, tableName);
   const binaryColumns = new Set(
@@ -75,6 +76,7 @@ export const copyTableRows = async (
   let batchBytes = 0;
 
   const flush = async () => {
+    signal?.throwIfAborted();
     if (batch.length === 0) return;
     await targetConnection.query(insertPrefix + batch.join(","));
     copied += batch.length;

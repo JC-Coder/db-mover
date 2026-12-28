@@ -1,9 +1,13 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import confetti from "canvas-confetti";
+import { CancelJobDialog } from "@/components/CancelJobDialog";
 import { MigrationTerminal } from "@/components/MigrationTerminal";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import api from "@/lib/api";
+import { getApiError } from "@/lib/apiError";
+import { loadJobConfig, removeJobConfig, saveJobConfig } from "@/lib/jobConfig";
+import { IJobUpdate, isJobFinished, watchJob } from "@/lib/watchJob";
 import { toast } from "sonner";
 import { ArrowLeft } from "lucide-react";
 
@@ -35,65 +39,28 @@ const fireConfetti = () => {
   });
 };
 
-const parseStoredMigrationConfig = (
-  raw: string,
-): Record<string, unknown> | null => {
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object"
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-};
-
 export function MigrationPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
-  const [logs, setLogs] = useState<string[]>([]);
-  const [progress, setProgress] = useState(0);
-  const [status, setStatus] = useState<
-    "pending" | "running" | "completed" | "failed"
-  >("pending");
-  const [dbType, setDbType] = useState<string | undefined>(undefined);
-  const [jobType, setJobType] = useState<"copy" | "download">("copy");
-  const [selectedObjects, setSelectedObjects] = useState<string[] | undefined>(undefined);
-  const [downloadUrl, setDownloadUrl] = useState<string | undefined>(undefined);
-  const [downloadExpiry, setDownloadExpiry] = useState<string | undefined>(undefined);
-  const [fileSizeBytes, setFileSizeBytes] = useState<number | undefined>(undefined);
-  const [leftOut, setLeftOut] = useState<string[]>([]);
-  const [stats, setStats] = useState({
-    collections: 0,
-    documents: 0,
-    tables: 0,
-    totalDocuments: 0,
-  });
+  const [job, setJob] = useState<IJobUpdate | null>(null);
+  const [isMissing, setIsMissing] = useState(false);
+  const [isConnected, setIsConnected] = useState(true);
+  const [isConfirmingCancel, setIsConfirmingCancel] = useState(false);
+  const status = job?.status ?? "pending";
+  const isDownload = job?.type === "download";
 
   const handleRetry = async () => {
     if (!jobId) return;
 
+    const config = loadJobConfig(jobId);
+    if (!config) {
+      toast.error("Retry failed", {
+        description: "The connection details of this job are no longer in this tab. Please start a new one.",
+      });
+      return;
+    }
+
     try {
-      // Get stored migration config
-      const storedConfig = sessionStorage.getItem(`migration_${jobId}`);
-      if (!storedConfig) {
-        toast.error("Retry failed", {
-          description:
-            "Migration configuration not found. Please start a new migration.",
-        });
-        return;
-      }
-
-      const config = parseStoredMigrationConfig(storedConfig);
-      if (!config) {
-        sessionStorage.removeItem(`migration_${jobId}`);
-        toast.error("Retry failed", {
-          description:
-            "Stored migration configuration is invalid. Please start a new migration.",
-        });
-        return;
-      }
-
       // Start new migration or download with same config.
       // The stored `type` is the job kind; the Firebase mode is kept as `typeMode`
       // so it does not collide with it, and must be remapped back for /download.
@@ -110,12 +77,7 @@ export function MigrationPage() {
         : { ...config, retryOf: jobId };
       const res = await api.post(endpoint, payload);
       const newJobId = res.data.jobId;
-      try {
-        // Store config for new job
-        sessionStorage.setItem(`migration_${newJobId}`, JSON.stringify(config));
-      } catch (error) {
-        // Ignore storage access errors (e.g. when storage is blocked)
-      }
+      saveJobConfig(newJobId, config);
 
       // Navigate to new migration page
       navigate(`/migration/${newJobId}`);
@@ -125,14 +87,16 @@ export function MigrationPage() {
       });
     } catch (err: unknown) {
       console.error(err);
-      const msg =
-        typeof err === "object" &&
-          err !== null &&
-          "response" in err &&
-          typeof (err as { response?: { data?: { error?: string } } }).response?.data?.error === "string"
-          ? (err as { response: { data: { error: string } } }).response.data.error
-          : "Failed to restart operation.";
-      toast.error("Retry failed", { description: msg });
+      toast.error("Retry failed", { description: getApiError(err, "Failed to restart operation.") });
+    }
+  };
+
+  const handleCancel = async () => {
+    setIsConfirmingCancel(false);
+    try {
+      await api.post(`/migrate/${jobId}/cancel`);
+    } catch (err: unknown) {
+      toast.error("Could not cancel", { description: getApiError(err, "DB Mover did not answer. Try again.") });
     }
   };
 
@@ -143,54 +107,24 @@ export function MigrationPage() {
       hasTriggeredCompletion.current = true;
       fireConfetti();
       window.scrollTo({ top: 0, behavior: "smooth" });
+      if (jobId) removeJobConfig(jobId);
     }
-  }, [status]);
+    if (isJobFinished(status)) setIsConfirmingCancel(false);
+  }, [status, jobId]);
 
   useEffect(() => {
     if (!jobId) return;
 
-    const es = new EventSource(`/api/migrate/${jobId}/status`);
-
-    es.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        // Updates carry only new lines. A reconnect starts over from offset 0.
-        if (data.logs) setLogs((lines) => [...lines.slice(0, data.logOffset), ...data.logs]);
-        if (data.progress !== undefined) setProgress(data.progress);
-        if (data.status) setStatus(data.status);
-        if (data.dbType) setDbType(data.dbType);
-        if (data.type) setJobType(data.type);
-        if (Array.isArray(data.selectedObjects)) setSelectedObjects(data.selectedObjects);
-        if (data.downloadUrl) setDownloadUrl(data.downloadUrl);
-        if (data.downloadExpiry) setDownloadExpiry(data.downloadExpiry);
-        if (data.fileSizeBytes !== undefined) setFileSizeBytes(data.fileSizeBytes);
-        if (Array.isArray(data.leftOut)) setLeftOut(data.leftOut);
-        if (data.stats) setStats(data.stats);
-
-        if (data.status === "completed" || data.status === "failed") {
-          es.close();
-        }
-      } catch (e) {
-        console.error("Error parsing SSE", e);
-      }
-    };
-
-    es.onerror = (err) => {
-      console.error("SSE Error", err);
-    };
-
-    return () => {
-      es.close();
-
-      // Clean up session storage when navigating away
-      if (jobId) {
-        try {
-          sessionStorage.removeItem(`migration_${jobId}`);
-        } catch (storageError) {
-          console.error("Error cleaning up migration storage", storageError);
-        }
-      }
-    };
+    return watchJob(jobId, {
+      onUpdate: (update) =>
+        setJob((previous) => ({
+          ...update,
+          logs: [...(previous?.logs.slice(0, update.logOffset) ?? []), ...update.logs],
+          logTimes: [...(previous?.logTimes.slice(0, update.logOffset) ?? []), ...update.logTimes],
+        })),
+      onMissing: () => setIsMissing(true),
+      onConnectionChange: setIsConnected,
+    });
   }, [jobId]);
 
   return (
@@ -202,25 +136,53 @@ export function MigrationPage() {
             className="flex items-center gap-2 text-sm text-[var(--landing-subtle)] transition-colors hover:text-[var(--landing-text)]"
           >
             <ArrowLeft className="h-4 w-4" />
-            {jobType === "download" ? "New export" : "New migration"}
+            {isDownload ? "New export" : "New migration"}
           </button>
           <ThemeToggle />
         </div>
       </div>
-      <MigrationTerminal
-        logs={logs}
-        progress={progress}
-        status={status}
-        dbType={dbType}
-        type={jobType}
-        selectedObjects={selectedObjects}
-        downloadUrl={downloadUrl}
-        downloadExpiry={downloadExpiry}
-        fileSizeBytes={fileSizeBytes}
-        leftOut={leftOut}
-        stats={stats}
-        onRetry={status === "failed" ? handleRetry : undefined}
-      />
+      {isMissing ? (
+        <div className="mx-auto w-full max-w-2xl space-y-4 rounded-2xl border border-[var(--landing-border)] bg-[var(--landing-card)] p-8">
+          <h1 className="text-2xl font-bold">This job is no longer available</h1>
+          <p className="text-base leading-relaxed text-[var(--landing-muted)]">
+            Finished jobs are kept for an hour, and a restart of the server clears all of them. If this one was
+            still running when that happened, check the destination, because the copy may be incomplete.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate("/select")}
+            className="rounded-xl bg-[var(--landing-accent)] px-5 py-2.5 text-base font-semibold text-[var(--landing-accent-text)] transition-colors hover:bg-[var(--landing-accent-hover)]"
+          >
+            Start a new job
+          </button>
+        </div>
+      ) : (
+        <MigrationTerminal
+          logs={job?.logs ?? []}
+          logTimes={job?.logTimes ?? []}
+          progress={job?.progress ?? 0}
+          status={status}
+          isConnected={isConnected}
+          isCancelling={job?.isCancelling}
+          dbType={job?.dbType}
+          type={job?.type}
+          selectedObjects={job?.selectedObjects}
+          downloadUrl={job?.downloadUrl}
+          downloadExpiry={job?.downloadExpiry}
+          fileSizeBytes={job?.fileSizeBytes}
+          leftOut={job?.leftOut}
+          stats={job?.stats}
+          onRetry={status === "failed" || status === "cancelled" ? handleRetry : undefined}
+          onCancel={job && !isJobFinished(status) ? () => setIsConfirmingCancel(true) : undefined}
+        />
+      )}
+      {isConfirmingCancel && (
+        <CancelJobDialog
+          isDownload={isDownload}
+          onClose={() => setIsConfirmingCancel(false)}
+          onConfirm={handleCancel}
+        />
+      )}
     </div>
   );
 }

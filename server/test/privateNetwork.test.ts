@@ -73,7 +73,7 @@ const LOCAL_DATABASES: Array<[DatabaseType, string]> = [
 for (const [dbType, uri] of LOCAL_DATABASES) {
   test(`${dbType}: the driver cannot reach a private address`, async () => {
     const adapter = getDatabaseAdapter(dbType);
-    assert.equal(await adapter.verifyConnection(uri), true);
-    assert.equal(await withPublicNetworkOnly(() => adapter.verifyConnection(uri)), false);
+    await adapter.verifyConnection(uri);
+    await assert.rejects(withPublicNetworkOnly(() => adapter.verifyConnection(uri)), /private or local network/);
   });
 }

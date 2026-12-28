@@ -10,7 +10,7 @@ interface UploaderProps {
 
 const Uploader = ({ id, handleFirebaseFile, firebaseError, firebaseConfig }: UploaderProps) => (
 	<div className='space-y-3'>
-		<Label className='text-xs font-bold uppercase tracking-wider text-muted-foreground/70'>
+		<Label htmlFor={id} className='text-xs font-bold uppercase tracking-wider text-muted-foreground/70'>
 			Firebase Service Account
 		</Label>
 
@@ -20,11 +20,11 @@ const Uploader = ({ id, handleFirebaseFile, firebaseError, firebaseConfig }: Upl
 				type='file'
 				accept='application/json'
 				onChange={(e) => handleFirebaseFile(e, id)}
-				className='hidden'
+				className='peer sr-only'
 			/>
 
 			<div
-				className={`p-5 rounded-xl border border-dashed transition-all text-center
+				className={`p-5 rounded-xl border border-dashed transition-all text-center peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--landing-accent)]
       ${
 			firebaseError
 				? 'border-red-500/40 bg-red-500/5'
@@ -35,7 +35,7 @@ const Uploader = ({ id, handleFirebaseFile, firebaseError, firebaseConfig }: Upl
       `}
 			>
 				<div className='space-y-2'>
-					<p className='text-sm text-white font-medium'>
+					<p className='text-sm text-[var(--landing-text)] font-medium'>
 						{firebaseConfig ? 'Service account loaded' : 'Click to upload JSON'}
 					</p>
 
@@ -45,7 +45,7 @@ const Uploader = ({ id, handleFirebaseFile, firebaseError, firebaseConfig }: Upl
 							: 'Only Firebase service account files'}
 					</p>
 
-					{firebaseError && <p className='text-xs text-red-400'>{firebaseError}</p>}
+					{firebaseError && <p role='alert' className='text-xs text-red-400'>{firebaseError}</p>}
 				</div>
 			</div>
 		</label>

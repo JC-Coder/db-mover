@@ -1,5 +1,5 @@
 import { Client } from "pg";
-import { addLog, updateJob } from "../../lib/jobManager";
+import { addLog, failJob, getCancelSignal, updateJob } from "../../lib/jobManager";
 import { completeCopy, logLeftOut, SAME_DATABASE_MESSAGE } from "../copyResult";
 import { createAll, ICreation } from "../createAll";
 import { copyAccess, IAccess, readAccess } from "./access";
@@ -8,7 +8,7 @@ import { ICopyPlan, readCopyPlan } from "./copyPlan";
 import { copyTableRows } from "./copyTable";
 import { IRoutine, ISequence, IType, IView, quoteText, readTypes } from "./definitions";
 import { IExtension } from "./dependencies";
-import { findDeleted, IInheritanceLink, link, readDependents, readOutsideLinks, readTypeUsers, unlink } from "./dependents";
+import { findDeleted, IInheritanceLink, link, readDependents, readOutsideLinks, readReplacedViews, readTypeUsers, unlink } from "./dependents";
 import { displayName, qualify } from "./names";
 import { IRowSecurity, readRowSecurity } from "./rowSecurity";
 import { readSkippedSchemas } from "./skippedSchemas";
@@ -24,11 +24,13 @@ import {
 import { IForeignKey, IIndex, ITableDefinition, readIndexes, readTableDefinitions } from "./tableDefinitions";
 import { readsOwnRowsOnly } from "./tables";
 import { ensureTargetDatabase } from "./targetDatabase";
+import { logError } from "../../lib/logError";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 const WRONG_RETURN_TYPE = "42P13";
 const STILL_IN_USE = "2BP01";
+const ALREADY_EXISTS = "42710";
 
 const codeOf = (error: unknown): string | undefined => (error as { code?: string }).code;
 
@@ -47,7 +49,7 @@ const createSchemas = async (target: Client, schemas: string[]): Promise<void> =
       await target.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`);
     } catch (error) {
       // Everything that needed this schema reports its own failure.
-      console.warn("Could not create a schema:", messageOf(error));
+      logError("Could not create a schema", error);
     }
   }
 };
@@ -101,7 +103,7 @@ const releaseSequences = async (target: Client, sequences: ISequence[]): Promise
     try {
       await target.query(`ALTER SEQUENCE IF EXISTS ${qualify(sequence)} OWNED BY NONE`);
     } catch (error) {
-      console.warn("Could not release a sequence:", messageOf(error));
+      logError("Could not release a sequence", error);
     }
   }
 };
@@ -171,7 +173,8 @@ const createStructure = async (
   plan: ICopyPlan,
   definitions: ITableDefinition[],
   rowSecurity: IRowSecurity,
-  leftOut: string[]
+  leftOut: string[],
+  signal?: AbortSignal
 ): Promise<Map<ITableDefinition, unknown>> => {
   await releaseSequences(target, plan.sequences);
   const types = (await prepareTypes(target, plan, leftOut)).map((type) => ({
@@ -204,9 +207,16 @@ const createStructure = async (
   }));
 
   type Item = { label: string } | { routine: IRoutine } | { definition: ITableDefinition };
-  const creations: Array<ICreation<Item>> = [...types, ...routines, ...tables];
+  // Once cancelled, everything that is left fails here, so the tables it would replace stay.
+  const creations: Array<ICreation<Item>> = [...types, ...routines, ...tables].map(({ item, create }) => ({
+    item,
+    create: async () => {
+      signal?.throwIfAborted();
+      await create();
+    },
+  }));
   let failures = await createAll(creations);
-  if (failures.some(({ error }) => codeOf(error) === STILL_IN_USE)) {
+  if (!signal?.aborted && failures.some(({ error }) => codeOf(error) === STILL_IN_USE)) {
     // An old table can hold on to the old version of a function that its new version needs.
     const failed = new Set(failures.map(({ item }) => item));
     for (const item of failed) {
@@ -215,7 +225,7 @@ const createStructure = async (
         await target.query(`DROP TABLE IF EXISTS ${qualify(item.definition.table)} CASCADE`);
       } catch (error) {
         // Creating the table fails for the same reason, and that gets reported.
-        console.warn("Could not drop a table on the target:", messageOf(error));
+        logError("Could not drop a table on the target", error);
       }
     }
     failures = await createAll(creations.filter(({ item }) => failed.has(item)));
@@ -224,7 +234,7 @@ const createStructure = async (
   const failedTables = new Map<ITableDefinition, unknown>();
   for (const { item, error } of failures) {
     if ("definition" in item) failedTables.set(item.definition, error);
-    else if ("label" in item) leftOut.push(`${item.label}: ${messageOf(error)}`);
+    else if ("label" in item && error !== signal?.reason) leftOut.push(`${item.label}: ${messageOf(error)}`);
     // Routines get another chance once the views exist.
   }
   return failedTables;
@@ -394,7 +404,7 @@ const createViewsAndRoutines = async (
     try {
       if (await dropExistingView(target, view)) replaced.add(view.oid);
     } catch (error) {
-      console.warn("Could not drop a view on the target:", messageOf(error));
+      logError("Could not drop a view on the target", error);
     }
   }
 
@@ -563,6 +573,7 @@ export const runCopyMigration = async (
   let source: Client | null = null;
   let reader: Client | null = null;
   let target: Client | null = null;
+  const signal = getCancelSignal(jobId);
 
   try {
     updateJob(jobId, { status: "running", progress: 0 });
@@ -635,7 +646,9 @@ export const runCopyMigration = async (
 
     const dependents = await readDependents(target, plan);
     const outsideLinks = await readOutsideLinks(target, tables);
+    const replacedViews = await readReplacedViews(target, plan);
 
+    signal?.throwIfAborted();
     await createSchemas(target, plan.schemas);
     await createExtensions(jobId, target, plan, leftOut);
     const searchPath = new Set([
@@ -645,15 +658,17 @@ export const runCopyMigration = async (
     await target.query(`SET search_path TO ${toSearchPath([...searchPath])}`);
 
     await keepOutsideChildren(target, outsideLinks.children, leftOut);
-    const failed = await createStructure(jobId, target, plan, definitions, rowSecurity, leftOut);
-    failed.forEach((error, definition) => reportTableError(definition, error));
+    const failed = await createStructure(jobId, target, plan, definitions, rowSecurity, leftOut, signal);
+    failed.forEach((error, definition) => {
+      if (error !== signal?.reason) reportTableError(definition, error);
+    });
 
     const openReader = async (): Promise<Client> => {
       if (shared.snapshotId) {
         try {
           return await openSource(sourceUri, shared.snapshotId);
         } catch (error) {
-          console.warn("Could not share the snapshot:", messageOf(error));
+          logError("Could not share the snapshot", error);
         }
       }
       addLog(
@@ -662,7 +677,7 @@ export const runCopyMigration = async (
       );
       return openSource(sourceUri);
     };
-    reader = await openReader();
+    if (!signal?.aborted) reader = await openReader();
 
     const copied = new Set(tables.map((table) => table.oid));
     const loaded = new Map<string, ITableDefinition>();
@@ -670,6 +685,7 @@ export const runCopyMigration = async (
     let tablesProcessed = 0;
 
     for (const definition of childrenFirst(definitions.filter((candidate) => !failed.has(candidate)))) {
+      if (!reader || signal?.aborted) break;
       const { table, columnList } = definition;
       const name = displayName(table);
       addLog(jobId, `Processing table: ${name}`);
@@ -682,10 +698,12 @@ export const runCopyMigration = async (
         if (columnList && !table.isPartitioned) {
           let rows: number;
           try {
-            rows = await copyTableRows(reader, target, qualify(table), columnList, ownRowsOnly, reportRows);
+            rows = await copyTableRows(reader, target, qualify(table), columnList, ownRowsOnly, reportRows, signal);
           } catch (error) {
             // The abandoned COPY leaves this session unusable for the next table.
             await closeQuietly(reader);
+            reader = null;
+            signal?.throwIfAborted();
             reader = await openReader();
             throw error;
           }
@@ -704,12 +722,15 @@ export const runCopyMigration = async (
         });
         addLog(jobId, `Finished table: ${name}`);
       } catch (error) {
+        if (signal?.aborted) break;
         reportTableError(definition, error);
       }
     }
 
-    await relinkToOutsideParents(target, outsideLinks.parents, leftOut);
-    await addForeignKeys(
+    // After a cancel, tables that were never replaced still have their links and keys.
+    const kept = new Set(signal?.aborted ? [...failed.keys()].map(({ table }) => qualify(table)) : []);
+    await relinkToOutsideParents(target, outsideLinks.parents.filter(({ child }) => !kept.has(qualify(child))), leftOut);
+    if (!signal?.aborted) await addForeignKeys(
       jobId,
       target,
       definitions.filter(({ table }) => loaded.has(table.oid)).flatMap(({ foreignKeys }) => foreignKeys),
@@ -722,10 +743,20 @@ export const runCopyMigration = async (
       try {
         await addForeignKey(target, foreignKey);
       } catch (error) {
+        if (signal?.aborted && codeOf(error) === ALREADY_EXISTS) continue;
         leftOut.push(
           `foreign key ${foreignKey.name} on the target table ${displayName(foreignKey.table)}, which had to be removed: ${messageOf(error)}`
         );
       }
+    }
+
+    if (signal?.aborted) {
+      const deleted = await findDeleted(target, [...dependents, ...replacedViews]);
+      logLeftOut(jobId, [
+        ...leftOut,
+        ...deleted.map((label) => `${label}: deleted from the target, because it used a table that was replaced`),
+      ]);
+      signal.throwIfAborted();
     }
 
     const missing = await createViewsAndRoutines(jobId, source, target, plan, leftOut);
@@ -754,10 +785,7 @@ export const runCopyMigration = async (
     }
     completeCopy(jobId, leftOut);
   } catch (error: unknown) {
-    const errorMessage = messageOf(error);
-    console.error("Migration failed:", error);
-    addLog(jobId, `Error: ${errorMessage}`);
-    updateJob(jobId, { status: "failed", error: errorMessage });
+    failJob(jobId, error);
   } finally {
     await closeQuietly(reader);
     await closeQuietly(source);

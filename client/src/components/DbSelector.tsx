@@ -31,7 +31,7 @@ export function DbSelector({ onSelect, selected }: IDbSelectorProps) {
           Select your database
         </h2>
         <p className="text-[var(--landing-subtle)] text-lg transition-colors duration-500">
-          Copy to another database or download a backup.
+          Copy to another database or download the data.
         </p>
       </motion.div>
 

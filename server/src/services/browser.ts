@@ -22,7 +22,7 @@ export class BrowserServiceError extends Error {
   }
 }
 
-const isDatabaseType = (value: unknown): value is DatabaseType => {
+export const isDatabaseType = (value: unknown): value is DatabaseType => {
   return typeof value === "string" && DATABASE_TYPES.includes(value as DatabaseType);
 };
 
@@ -41,7 +41,7 @@ const getNumber = (body: Record<string, unknown>, key: string): number | undefin
   return value;
 };
 
-const validateUri = (dbType: DatabaseType, sourceUri: string, firebaseType?: string) => {
+export const validateUri = (dbType: DatabaseType, sourceUri: string, firebaseType?: string) => {
   if (dbType === "firebase" && firebaseType === "firestore") return;
 
   const patterns: Record<DatabaseType, RegExp> = {
@@ -49,7 +49,7 @@ const validateUri = (dbType: DatabaseType, sourceUri: string, firebaseType?: str
     postgres: /^postgres(ql)?:\/\//,
     mysql: /^mysql:\/\//,
     redis: /^rediss?:\/\//,
-    firebase: /^https:\/\/([a-z0-9-]+)(-default-rtdb)?\.(firebaseio\.com|firebasedatabase\.app)(\/.*)?$/i,
+    firebase: /^https:\/\/([a-z0-9-]+)(\.[a-z0-9-]+)?\.(firebaseio\.com|firebasedatabase\.app)(\/.*)?$/i,
   };
 
   if (!patterns[dbType].test(sourceUri)) {

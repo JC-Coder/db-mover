@@ -1,66 +1,72 @@
-# Agent Mode - DB Mover
+# Agent guide for DB Mover
 
-This document outlines the architecture, patterns, and conventions of the DB Mover project to assist AI agents in understanding and contributing to the codebase.
+How the project is built and the rules to follow when changing it.
 
-## Project Overview
+## What it does
 
-DB Mover is a full-stack application designed to facilitate the relocation of enterprise datasets across different cloud architectures. It supports multiple database ecosystems including MongoDB, PostgreSQL, BigQuery, and Redis.
+DB Mover copies a database to another server of the same engine, exports its data as a zip of JSON
+files, or shows it in a read-only browser. It supports MongoDB, PostgreSQL, MySQL, Redis and Firebase
+(Realtime Database and Firestore). It does not convert between engines, and it cannot load an export
+back into a database.
 
-## Tech Stack
+## Layout
 
-### Frontend (`/client`)
+npm workspaces, installed from the root with `npm ci`.
 
-- **Framework**: React with Vite
-- **Styling**: Tailwind CSS
-- **Animations**: Framer Motion
-- **UI Components**: Radix UI (base for shadcn/ui components)
-- **Icons**: Lucide React
-- **State Management**: React hooks
-- **API Communication**: Axios
+- `client/`: React 18, Vite, Tailwind CSS, Framer Motion, Axios, and shadcn-style components on Radix UI.
+- `server/`: Node.js 20, Hono, TypeScript compiled to CommonJS. In production it also serves the built client.
+- `docker-compose.test.yml`: a source and a target for every engine, used by the tests.
 
-### Backend (`/server`)
+### Server
 
-- **Runtime**: Node.js
-- **Framework**: Express (implied by `index.ts`)
-- **Database**: MongoDB (for job management/metadata)
-- **Language**: TypeScript
+- `src/index.ts`: routes, rate limits, and the private address block.
+- `src/databases/<engine>/`: one adapter per engine, implementing `IDatabaseAdapter` in `src/databases/types.ts`.
+- `src/services/`: checks on the data browser requests, and the list of what a copy would replace.
+- `src/lib/`: jobs, storage, telemetry, rate limits and other shared code.
 
-## Architecture & Patterns
+Jobs live in memory in `src/lib/jobManager.ts`, and are removed one hour after they end or when the
+server restarts. The browser follows a job over server-sent events. The project's own MongoDB
+(`MONGODB_URI`) only stores testimonials.
 
-### Frontend
+### Client
 
-- **Components**: Functional components using Tailwind for styling.
-- **UI System**: Located in `client/src/components/ui`, following the shadcn/ui pattern.
-- **Pages**: Main application logic starts in `App.tsx`, with `LandingPage.tsx` as the entry point.
-- **SEO**: `client/src/lib/seo.ts` is the single registry for routes, page metadata, and JSON-LD. It
-  drives the runtime `<Seo>` component, the prerendered `<head>`, `sitemap.xml`, and the route
-  manifest the server uses for 404s — add a route there, not in four places.
-- **Prerendering**: `npm run build` also runs an SSR build and `scripts/prerender.mjs`, which writes
-  static HTML for every indexable route. Content routes must stay statically imported in `App.tsx`;
-  only the app surfaces are `React.lazy`, since a lazy route would prerender as its fallback.
-- **Styling Conventions**: Uses CSS variables for theming (`index.css`) and custom utility classes.
-- **Naming Convention**: Interfaces start with `I` (e.g., `ILandingPageProps`). _Note: Currently some interfaces might not follow this, but new ones MUST._
+- `src/App.tsx`: the routes. `src/pages/` has one file per page.
+- `src/components/ui/`: basic components. Use `dialog.tsx` for anything modal.
+- `src/lib/guides.ts`: the text of the guides.
+- `src/lib/seo.ts`: the only list of routes and page metadata. The page head, the prerendered HTML,
+  `sitemap.xml` and the server's 404s all come from it, so add a route there.
+- `npm run build` prerenders every indexable page. Import those pages statically in `App.tsx`, because
+  a `React.lazy` page would prerender as its loading state. Only the app pages are lazy.
+- Colours are CSS variables in `src/index.css`. The theme is dark by default and has a light version.
 
-### Backend
+## Commands
 
-- **Services**: Business logic is encapsulated in service files (e.g., `server/src/services/migration.ts`).
-- **Lib**: Shared utilities and library configurations (e.g., `server/src/lib/mongo.ts`, `server/src/lib/jobManager.ts`).
-- **Entry Point**: `server/src/index.ts`.
+```bash
+npm run dev            # client on 5173, server on 3000
+npm run build          # type check and build both
+npm run db:up          # start the test databases (db:up:firebase adds Firebase)
+npm test               # server tests, against the test databases
+npm run db:down        # remove the test databases and their data
+```
 
-## Coding Standards
+The Firestore tests only run when `TEST_FIRESTORE_HOST` is set. See [TESTING.md](TESTING.md).
 
-- **TypeScript**: No `any` type allowed.
-- **Interfaces**: All interfaces must start with `I` (e.g., `IUser`, `IDataSource`).
-- **DRY Principle**: Check for existing helpers/utilities before implementing new ones.
-- **State Management**: Keep it simple with hooks unless complexity requires more.
+## Rules
 
-## Background & Styling
+- No `any`.
+- Interface names start with `I`. Some older ones do not, but new ones must.
+- Look for an existing helper before writing a new one.
+- Test a change to an engine against a real database, in `server/test/`.
+- Never write credentials to disk, logs or telemetry. Driver errors can contain a connection string or a
+  value from the user's data, so log them with `logError`, and answer requests with
+  `getSafeOperationError` or `describeConnectionFailure`.
+- Telemetry sends an error code and never the error text. A new event or field also has to be added to
+  the lists in `src/index.ts`.
+- Load scripts from other sites with `loadThirdPartyScript`, which keeps them away from credentials.
+- Long-running work checks `getCancelSignal(jobId)`, so that a job can be cancelled.
+- When you change what is copied, stored, sent or loaded from outside, update the guides, the privacy
+  page and the README too.
 
-- **Theme**: Dark mode by default.
-- **Backgrounds**: Uses a combination of grid patterns (`bg-grid`) and radial glows (`hero-glow`) defined in `index.css`.
-- **Transitions**: Smooth animations using Framer Motion.
+## Branches
 
-## Recent Changes & Focus
-
-- Enhancing the visual appeal of the landing page with better background elements.
-- Maintaining structural integrity during database migrations.
+Open pull requests against `dev`. A release is a merge of `dev` into `main`.

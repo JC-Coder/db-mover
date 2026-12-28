@@ -56,11 +56,12 @@ export type TelemetryErrorCode =
   | "unsupported_operation"
   | "unknown_error";
 
+// The first match wins, and the most specific ones come first.
 const ERROR_PATTERNS: Array<{ code: TelemetryErrorCode; test: RegExp }> = [
   { code: "private_address", test: /private or local network address/ },
-  { code: "auth_failed", test: /auth|password|credential|wrongpass|noauth|access denied|login failed|sasl/ },
   { code: "host_not_found", test: /enotfound|getaddrinfo|eai_again|servernotfound|unknown host|no such host/ },
-  { code: "connection_refused", test: /econnrefused|connection refused|econnreset|connection closed|socket hang up/ },
+  { code: "connection_refused", test: /econnrefused|connection refused|econnreset|connection closed|socket hang up|not allowed to connect|pg_hba/ },
+  { code: "auth_failed", test: /auth(?!or)|password|role .* does not exist|credential|wrongpass|noauth|access denied|login failed|sasl|invalid_grant/ },
   { code: "connection_timeout", test: /etimedout|timed? ?out|timeout|serverselectionerror|esockettimedout/ },
   { code: "tls_error", test: /\btls\b|\bssl\b|certificate|self.signed|depth_zero|handshake/ },
   { code: "permission_denied", test: /permission|not authorized|unauthorized|forbidden|privilege|eacces/ },
@@ -82,7 +83,8 @@ export const classifyTelemetryError = (error: unknown): TelemetryErrorCode => {
       : typeof error === "string"
         ? error
         : "";
-  const message = raw.toLowerCase();
+  // Quoted text is a name, and a database can be called "auth".
+  const message = raw.toLowerCase().replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "");
   if (!message.trim()) return "unknown_error";
 
   const match = ERROR_PATTERNS.find((pattern) => pattern.test.test(message));

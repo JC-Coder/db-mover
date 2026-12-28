@@ -7,7 +7,7 @@ import {
   previewBrowserObject as previewRedisBrowserObject,
 } from "./browser";
 import { Writable } from "stream";
-import archiver from "archiver";
+import { writeArchive } from "../../lib/archive";
 import {
   IBrowserConnection,
   IBrowserObject,
@@ -17,7 +17,7 @@ import {
 } from "../types";
 
 export class RedisAdapter implements IDatabaseAdapter {
-  async verifyConnection(uri: string): Promise<boolean> {
+  async verifyConnection(uri: string): Promise<void> {
     return verifyConnection(uri);
   }
 
@@ -52,38 +52,9 @@ export class RedisAdapter implements IDatabaseAdapter {
     _type?: string,
     selectedObjects?: string[],
   ): Promise<void> {
-    const archive = archiver("zip", {
-      zlib: { level: 1 },
-    });
-
-    const streamFinished = new Promise<void>((resolve, reject) => {
-      stream.on("finish", resolve);
-      stream.on("error", reject);
-    });
-
-    // Rejects when the sink errors, but it is only awaited on the success path: a
-    // failure raised before that point would otherwise surface as an unhandled
-    // rejection and take the process down.
-    void streamFinished.catch(() => undefined);
-
-    archive.on("error", (err) => {
-      console.error("Archive error:", err);
-      stream.destroy(err);
-    });
-
-    archive.pipe(stream);
-
-    try {
-      await runDownload(jobId, sourceUri, archive, selectedObjects);
-      await streamFinished;
-    } catch (error) {
-      if (!archive.destroyed) {
-        archive.destroy(
-          error instanceof Error ? error : new Error(String(error)),
-        );
-      }
-      throw error;
-    }
+    return writeArchive(stream, (archive) =>
+      runDownload(jobId, sourceUri, archive, selectedObjects),
+    );
   }
 }
 

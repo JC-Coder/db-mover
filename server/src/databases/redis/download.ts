@@ -1,9 +1,10 @@
 import { Archiver } from "archiver";
 import Redis from "ioredis";
 import { appendFile, finalizeArchive } from "../../lib/archive";
-import { addLog, updateJob } from "../../lib/jobManager";
+import { addLog, getCancelSignal, updateJob } from "../../lib/jobManager";
 import { connectToRedis } from "./connection";
 import { IDumpedKey, readKeys } from "./readKeys";
+import { logError } from "../../lib/logError";
 
 const toRecord = ({ key, value, ttl, type }: IDumpedKey) => {
   const name = key.toString();
@@ -27,7 +28,7 @@ export const runDownload = async (
   let exported = 0;
 
   async function* toLines(redis: Redis): AsyncGenerator<string> {
-    for await (const { keys, progress } of readKeys(redis, selectedObjects)) {
+    for await (const { keys, progress } of readKeys(redis, selectedObjects, getCancelSignal(jobId))) {
       if (keys.length === 0) continue;
       yield keys.map((key) => `${JSON.stringify(toRecord(key))}\n`).join("");
       exported += keys.length;
@@ -42,7 +43,7 @@ export const runDownload = async (
     appendFile(archive, "redis_dump.jsonl", toLines(source));
     await finalizeArchive(archive);
   } catch (e) {
-    console.error("Redis download failed:", e);
+    logError("Redis download failed", e);
     throw e;
   } finally {
     source?.disconnect();

@@ -11,7 +11,7 @@ export interface IMongoDatabasePair {
   source: Db;
   target: Db;
   sourceUri: string;
-  copy: (selectedObjects?: string[]) => Promise<Job>;
+  copy: (selectedObjects?: string[], onStart?: (job: Job) => void) => Promise<Job>;
 }
 
 /** Documents as raw BSON, so that types and field order are part of the comparison. */
@@ -51,8 +51,9 @@ export const withMongoDatabasePair = async (
       source,
       target,
       sourceUri,
-      copy: async (selectedObjects) => {
+      copy: async (selectedObjects, onStart) => {
         const job = createJob("copy", "mongodb");
+        onStart?.(job);
         await runCopyMigration(job.id, sourceUri, `${TARGET_SERVER}/${name}`, selectedObjects);
         return job;
       },

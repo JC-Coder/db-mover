@@ -3,6 +3,7 @@ import { EventEmitter } from "events";
 import { Socket } from "net";
 import { Readable } from "stream";
 import { readRows } from "../../lib/rowStream";
+import { logError } from "../../lib/logError";
 
 export const connectToMysql = async (
   uri: string,
@@ -11,23 +12,16 @@ export const connectToMysql = async (
   const connection = await mysql.createConnection({ uri, ...options });
   // A connection dropped while idle emits "error", which ends the process when nothing listens.
   // The next query on it still rejects, so the caller handles the failure.
-  connection.on("error", (error: Error) =>
-    console.error("MySQL connection lost:", error.message),
-  );
+  connection.on("error", (error: Error) => logError("MySQL connection lost", error));
   return connection;
 };
 
 export const verifyConnection = async (uri: string) => {
-  let connection: mysql.Connection | null = null;
+  const connection = await connectToMysql(uri);
   try {
-    connection = await connectToMysql(uri);
     await connection.query("SELECT 1");
-    return true;
-  } catch (error) {
-    console.error("Connection verification failed:", error);
-    return false;
   } finally {
-    if (connection) await connection.end();
+    await connection.end();
   }
 };
 

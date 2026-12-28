@@ -29,6 +29,7 @@ const CheckBox = ({
 					<button
 						key={item.value}
 						type='button'
+						aria-pressed={active}
 						onClick={() => onClick(item.value as FirebaseMode)}
 						className={`relative p-4 rounded-xl transition-all text-left
         ${active
