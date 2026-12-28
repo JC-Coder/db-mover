@@ -1,5 +1,6 @@
 import archiver, { Archiver } from "archiver";
 import { Readable, Writable } from "stream";
+import { logError } from "./logError";
 
 async function* toJsonArray(rows: AsyncIterable<unknown>): AsyncGenerator<string> {
   yield "[\n";
@@ -53,7 +54,7 @@ export const writeArchive = async (
   let failure: Error | undefined;
   archive.on("error", (error) => {
     failure ??= error;
-    console.error("Archive error:", error.message);
+    logError("Archive error", error);
     sink.destroy(error);
   });
   sink.on("error", (error) => archive.destroy(error));

@@ -262,7 +262,7 @@ export function TestimonialModal({
                   id={contentId}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  placeholder="How did DB Mover help with your database migration or backup?"
+                  placeholder="How did DB Mover help with your database migration or export?"
                   rows={4}
                   maxLength={500}
                   required

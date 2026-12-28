@@ -4,6 +4,7 @@ import { appendFile, finalizeArchive } from "../../lib/archive";
 import { addLog, getCancelSignal, updateJob } from "../../lib/jobManager";
 import { connectToRedis } from "./connection";
 import { IDumpedKey, readKeys } from "./readKeys";
+import { logError } from "../../lib/logError";
 
 const toRecord = ({ key, value, ttl, type }: IDumpedKey) => {
   const name = key.toString();
@@ -42,7 +43,7 @@ export const runDownload = async (
     appendFile(archive, "redis_dump.jsonl", toLines(source));
     await finalizeArchive(archive);
   } catch (e) {
-    console.error("Redis download failed:", e);
+    logError("Redis download failed", e);
     throw e;
   } finally {
     source?.disconnect();

@@ -122,7 +122,10 @@ const saveDraft = (dbType: string, data: IDraftData) => {
 };
 
 const clearDraft = (dbType: string) => {
-	try { sessionStorage.removeItem(DRAFT_KEY(dbType)); } catch { }
+	try {
+		sessionStorage.removeItem(DRAFT_KEY(dbType));
+		sessionStorage.removeItem(`browser_credentials_${dbType}`);
+	} catch { }
 };
 
 const DB_NAMES: Record<string, string> = {
@@ -159,9 +162,9 @@ function GuideModal({ dbType, onClose }: { dbType: string; onClose: () => void }
 				{/* Steps */}
 				<div className="space-y-3">
 					{[
-						{ n: '1', title: 'Pick your database', body: 'Select the engine you want to copy or back up. You\'ve already done this.' },
-						{ n: '2', title: 'Paste your connection string', body: 'For Copy: paste both source and destination URIs. For Backup: only the source is needed.' },
-						{ n: '3', title: 'Hit run', body: 'DB Mover handles the dump, transfer, and restore. Watch live logs as it runs.' },
+						{ n: '1', title: 'Pick your database', body: 'Select the engine you want to copy or export. You\'ve already done this.' },
+						{ n: '2', title: 'Paste your connection string', body: 'For Copy: paste both source and destination URIs. For Download: only the source is needed.' },
+						{ n: '3', title: 'Hit run', body: 'DB Mover reads the source and writes to the destination or to a zip. Watch live logs as it runs.' },
 					].map(({ n, title, body }) => (
 						<div key={n} className="flex gap-4">
 							<span className="shrink-0 text-xs font-bold text-[var(--landing-accent)] mt-0.5">{n}</span>
@@ -800,7 +803,7 @@ export function DatabaseConfigForm({ dbType, onStartCopy, onStartDownload, onSta
 						) : mode === 'copy' ? (
 							<><Play className="h-4 w-4 fill-current" /> {isPartialEnabled && selectedObjects.length > 0 ? `Start migration (${selectedObjects.length} selected)` : 'Start migration'}</>
 						) : mode === 'download' ? (
-							<><Download className="h-4 w-4" /> {isPartialEnabled && selectedObjects.length > 0 ? `Download backup (${selectedObjects.length} selected)` : 'Download backup'}</>
+							<><Download className="h-4 w-4" /> {isPartialEnabled && selectedObjects.length > 0 ? `Download data (${selectedObjects.length} selected)` : 'Download data'}</>
 						) : (
 							<><Eye className="h-4 w-4" /> Open Data Browser</>
 						)}

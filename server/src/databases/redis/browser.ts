@@ -6,6 +6,7 @@ import {
   IBrowserPreview,
   IBrowserPreviewRequest,
 } from "../types";
+import { connectToRedis } from "./connection";
 
 const SCAN_COUNT = 200;
 // Grouping only retains one entry per prefix, so the cost of scanning further is
@@ -13,13 +14,6 @@ const SCAN_COUNT = 200;
 // allow-list, where stopping early silently drops whole key groups.
 const MAX_SCHEMA_KEYS = 50000;
 const UNGROUPED = "ungrouped";
-
-const createRedisClient = (uri: string) => {
-  return new Redis(uri, {
-    connectTimeout: 5000,
-    maxRetriesPerRequest: 1,
-  });
-};
 
 const getKeyGroup = (key: string) => {
   return key.includes(":") ? key.split(":")[0] : UNGROUPED;
@@ -72,7 +66,7 @@ const readRedisValue = async (
 export const listBrowserObjects = async (
   connection: IBrowserConnection,
 ): Promise<IBrowserObjectList> => {
-  const redis = createRedisClient(connection.sourceUri);
+  const redis = await connectToRedis(connection.sourceUri);
   const groups = new Map<string, number>();
   let cursor = "0";
   let scanned = 0;
@@ -111,7 +105,7 @@ export const previewBrowserObject = async (
   connection: IBrowserConnection,
   request: IBrowserPreviewRequest,
 ): Promise<IBrowserPreview> => {
-  const redis = createRedisClient(connection.sourceUri);
+  const redis = await connectToRedis(connection.sourceUri);
   const rows: Record<string, unknown>[] = [];
   const startedAt = Date.now();
   let cursor = "0";

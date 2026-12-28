@@ -6,6 +6,7 @@ import { copyTableRows } from "./copyTable";
 import { copyDefinitions } from "./createDefinitions";
 import { findNonInnoDbTables, readCopyPlan } from "./definitions";
 import { isSameDatabase } from "./sameDatabase";
+import { logError } from "../../lib/logError";
 
 const MAX_INSERT_BYTES = 1024 * 1024;
 
@@ -406,14 +407,14 @@ export const runCopyMigration = async (
       try {
         await sourceConnection.end();
       } catch (e) {
-        console.error("Error closing source connection:", e);
+        logError("Error closing source connection", e);
       }
     }
     if (targetConnection) {
       try {
         await targetConnection.end();
       } catch (e) {
-        console.error("Error closing target connection:", e);
+        logError("Error closing target connection", e);
       }
     }
   }

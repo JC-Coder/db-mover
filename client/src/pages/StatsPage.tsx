@@ -463,7 +463,7 @@ export function StatsPage() {
               <Stat
                 label="Data exported"
                 value={formatBytes(stats.throughput.downloadBytes)}
-                detail={`Written to backup files across ${compact.format(stats.operations.download)} ${stats.operations.download === 1 ? "download" : "downloads"}`}
+                detail={`Written to export files across ${compact.format(stats.operations.download)} ${stats.operations.download === 1 ? "download" : "downloads"}`}
               />
             </section>
 
@@ -711,15 +711,15 @@ export function StatsPage() {
                 <div>
                   <p className="font-medium">What we count</p>
                   <p className="mt-1.5 text-[var(--landing-subtle)]">
-                    Page visits, operation outcomes, which engine was used, how long a run took, and totals for
+                    Page visits, screen width, the site you came from, operation outcomes, which engine was used, how long a run took, and totals for
                     records and collections processed.
                   </p>
                 </div>
                 <div>
-                  <p className="font-medium">What never leaves your machine</p>
+                  <p className="font-medium">What these reports never include</p>
                   <p className="mt-1.5 text-[var(--landing-subtle)]">
                     Connection strings, credentials, hostnames, table and collection names, record contents, and
-                    query text. None of it is ever sent.
+                    query text.
                   </p>
                 </div>
                 <div>

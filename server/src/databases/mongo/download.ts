@@ -2,6 +2,7 @@ import archiver from "archiver";
 import { BSON, Collection, MongoClient } from "mongodb";
 import { appendJsonRows, finalizeArchive } from "../../lib/archive";
 import { connectToMongo, createSelection, EXACT_VALUES, getDatabaseNames } from "./connection";
+import { logError } from "../../lib/logError";
 
 /** Yields documents as canonical Extended JSON, which mongoimport reads back with every type intact. */
 async function* readExtendedJson(collection: Collection): AsyncGenerator<unknown> {
@@ -40,7 +41,7 @@ export const runDownload = async (
 
     await finalizeArchive(archive);
   } catch (e) {
-    console.error("Download error:", e);
+    logError("Download error", e);
     // Don't destroy archive here - let the adapter handle it
     throw e;
   } finally {
@@ -48,7 +49,7 @@ export const runDownload = async (
       try {
         await client.close();
       } catch (closeError) {
-        console.warn("Error closing client:", closeError);
+        logError("Error closing client", closeError);
       }
     }
   }

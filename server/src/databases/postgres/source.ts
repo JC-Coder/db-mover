@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { Client, ClientConfig } from "pg";
 import { turnsUp } from "../replica";
 import { connectToPostgres, createPostgresClient, quoteIdentifier } from "./connection";
+import { logError } from "../../lib/logError";
 
 const NO_LIMIT = [
   "statement_timeout",
@@ -84,7 +85,7 @@ export const openSharedSource = async (
     const result = await client.query<{ id: string }>("SELECT pg_export_snapshot() AS id");
     return { client, snapshotId: result.rows[0].id };
   } catch (error) {
-    console.warn("The source cannot export a snapshot:", error);
+    logError("The source cannot export a snapshot", error);
     await closeQuietly(client);
     return { client: await openSource(uri), snapshotId: null };
   }
@@ -156,6 +157,6 @@ export const closeQuietly = async (client: Client | null): Promise<void> => {
   try {
     await client?.end();
   } catch (error) {
-    console.error("Error closing PostgreSQL client:", error);
+    logError("Error closing PostgreSQL client", error);
   }
 };

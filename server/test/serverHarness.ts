@@ -22,6 +22,8 @@ export interface ITestServer {
   url: string;
   /** Where exports are written. */
   directory: string;
+  /** Everything the server has printed so far. */
+  output: () => string;
   post: (route: string, body: object, headers?: Record<string, string>) => Promise<IResponse>;
 }
 
@@ -44,9 +46,11 @@ export const withServer = async (
         DB_MOVER_CENTRAL_TELEMETRY_URL: "http://127.0.0.1:9/disabled",
         ...env,
       },
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += chunk));
   const exited = new Promise((resolve) => child.once("exit", resolve));
 
   // fetch does not allow setting the Host header.
@@ -70,7 +74,7 @@ export const withServer = async (
       if (child.exitCode !== null) throw new Error("The server did not start");
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    await use({ url, post, directory });
+    await use({ url, post, directory, output: () => output });
   } finally {
     child.kill("SIGKILL");
     await exited;

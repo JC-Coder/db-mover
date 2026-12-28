@@ -24,6 +24,7 @@ import {
 import { IForeignKey, IIndex, ITableDefinition, readIndexes, readTableDefinitions } from "./tableDefinitions";
 import { readsOwnRowsOnly } from "./tables";
 import { ensureTargetDatabase } from "./targetDatabase";
+import { logError } from "../../lib/logError";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -48,7 +49,7 @@ const createSchemas = async (target: Client, schemas: string[]): Promise<void> =
       await target.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`);
     } catch (error) {
       // Everything that needed this schema reports its own failure.
-      console.warn("Could not create a schema:", messageOf(error));
+      logError("Could not create a schema", error);
     }
   }
 };
@@ -102,7 +103,7 @@ const releaseSequences = async (target: Client, sequences: ISequence[]): Promise
     try {
       await target.query(`ALTER SEQUENCE IF EXISTS ${qualify(sequence)} OWNED BY NONE`);
     } catch (error) {
-      console.warn("Could not release a sequence:", messageOf(error));
+      logError("Could not release a sequence", error);
     }
   }
 };
@@ -224,7 +225,7 @@ const createStructure = async (
         await target.query(`DROP TABLE IF EXISTS ${qualify(item.definition.table)} CASCADE`);
       } catch (error) {
         // Creating the table fails for the same reason, and that gets reported.
-        console.warn("Could not drop a table on the target:", messageOf(error));
+        logError("Could not drop a table on the target", error);
       }
     }
     failures = await createAll(creations.filter(({ item }) => failed.has(item)));
@@ -403,7 +404,7 @@ const createViewsAndRoutines = async (
     try {
       if (await dropExistingView(target, view)) replaced.add(view.oid);
     } catch (error) {
-      console.warn("Could not drop a view on the target:", messageOf(error));
+      logError("Could not drop a view on the target", error);
     }
   }
 
@@ -667,7 +668,7 @@ export const runCopyMigration = async (
         try {
           return await openSource(sourceUri, shared.snapshotId);
         } catch (error) {
-          console.warn("Could not share the snapshot:", messageOf(error));
+          logError("Could not share the snapshot", error);
         }
       }
       addLog(
